@@ -152,14 +152,15 @@ export function installSessions(
       id: randomBytes(32).toString('base64url'),
       publicId: randomBytes(16).toString('base64url'),
       csrf: randomBytes(32).toString('base64url'),
-      expiresAt: Date.now() + 12 * 60 * 60 * 1000,
+      // Fork tweak: 30-day session for the single-user private instance.
+      expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
       activeAt: Date.now(),
       locked: startLocked,
     };
     sessions.set(value.id, value);
     reply.header('set-cookie', [
-      `hp_session=${value.id}; Path=/; HttpOnly; SameSite=Strict${secure}; Max-Age=43200`,
-      `hp_csrf=${value.csrf}; Path=/; SameSite=Strict${secure}; Max-Age=43200`,
+      `hp_session=${value.id}; Path=/; HttpOnly; SameSite=Strict${secure}; Max-Age=2592000`,
+      `hp_csrf=${value.csrf}; Path=/; SameSite=Strict${secure}; Max-Age=2592000`,
     ]);
     return value;
   };
