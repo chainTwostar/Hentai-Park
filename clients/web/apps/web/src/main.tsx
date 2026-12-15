@@ -18,6 +18,7 @@ import './styles.css';
 import './controls.css';
 import './desktop.css';
 import './refactor-ux.css';
+import './iphone.css';
 import appIcon from './app-icon.png';
 import { allPages, api, request, subscribeEvents, type Session } from './api.js';
 import {

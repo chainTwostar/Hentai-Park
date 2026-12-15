@@ -1,0 +1,994 @@
+/*
+ * iPhone-first polish layer (fork-local).
+ *
+ * Imported last from main.tsx and kept in the `utilities` layer so it wins
+ * over the upstream base/components layers without editing upstream files.
+ * Everything is scoped to <=839px (the upstream mobile breakpoint), so the
+ * desktop layout at >=840px is untouched. Design intent: dark-immersive,
+ * restrained glass, one-thumb reach, safe-area aware, content first.
+ * Follows docs/DESIGN.md + docs/design/WEB.md: real capability entries only,
+ * no semantic changes, glass only for navigation/floating layers.
+ */
+
+@layer utilities {
+  @media (max-width: 839px) {
+    :root {
+      --iphone-glass: var(--navigation-glass, rgb(255 255 255 / 86%));
+      --iphone-glass-strong: var(--floating-glass, rgb(255 255 255 / 96%));
+      --iphone-rim: var(--browse-border);
+      --iphone-shadow: 0 18px 44px rgb(25 45 75 / 16%), 0 2px 10px rgb(25 45 75 / 8%);
+      --iphone-nav-clearance: calc(96px + var(--safe-bottom));
+    }
+
+    :root[data-theme='dark'] {
+      --iphone-shadow: 0 20px 48px rgb(0 0 0 / 46%), 0 2px 12px rgb(0 0 0 / 32%);
+    }
+
+    /* ---------- Shell & ambient background ---------- */
+
+    html {
+      scroll-padding-top: calc(16px + var(--safe-top));
+      scroll-padding-bottom: var(--iphone-nav-clearance);
+      -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+      min-height: 100dvh;
+      overscroll-behavior-y: none;
+    }
+
+    .app-shell {
+      min-height: 100dvh;
+      background:
+        radial-gradient(120% 42% at 50% -8%, color-mix(in srgb, var(--control-accent) 13%, transparent), transparent 62%),
+        var(--desktop-bg);
+    }
+
+    :root[data-theme='dark'] .app-shell {
+      background:
+        radial-gradient(120% 40% at 50% -10%, color-mix(in srgb, var(--control-accent) 16%, transparent), transparent 64%),
+        linear-gradient(180deg, #0d1119 0%, #090d14 100%);
+    }
+
+    /* Reading / playback: let the stage own the screen. */
+    .app-shell.is-consuming {
+      background: #04060a;
+    }
+
+    .has-root-navigation .main-column {
+      padding-bottom: var(--iphone-nav-clearance);
+    }
+
+    .content {
+      width: min(100% - 32px, 680px);
+      padding-top: 18px;
+      padding-bottom: 40px;
+    }
+
+    /* Landscape phones: keep clear of the notch / home indicator sides. */
+    @media (orientation: landscape) {
+      .content {
+        width: min(100% - 32px - var(--safe-left) - var(--safe-right), 760px);
+      }
+    }
+
+    /* ---------- Top bar ---------- */
+
+    .app-shell .topbar {
+      margin: calc(8px + var(--safe-top)) max(12px, var(--safe-right)) 0 max(12px, var(--safe-left));
+      min-height: 56px;
+      padding: 6px 8px;
+      border: 1px solid var(--iphone-rim);
+      border-radius: 20px;
+      background: var(--iphone-glass);
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+    }
+
+    .app-shell .topbar .mobile-menu {
+      width: 44px;
+      height: 44px;
+      min-width: 44px;
+      min-height: 44px;
+      border: 0;
+      border-radius: 14px;
+      background: var(--control-surface);
+      color: var(--browse-text);
+    }
+
+    .app-shell .topbar .breadcrumbs {
+      min-width: 0;
+      flex-wrap: nowrap;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      font-size: 13px;
+    }
+
+    .app-shell .topbar .breadcrumbs strong {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Upstream hides top actions on mobile; keep only global search,
+       one thumb-tap away on every page. */
+    .app-shell .topbar {
+      grid-template-columns: 44px minmax(0, 1fr) auto;
+    }
+
+    .app-shell .topbar .top-actions {
+      display: flex;
+      grid-column: auto;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .app-shell .topbar .top-actions .top-preference,
+    .app-shell .topbar .instance-status[data-normal='true'] {
+      display: none;
+    }
+
+    .app-shell .workspace-search {
+      min-height: 44px;
+      margin-inline-start: 0;
+      padding-inline: 14px;
+      border: 0;
+      border-radius: 14px;
+      background: var(--control-surface);
+      color: var(--browse-text);
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .app-shell .workspace-search svg {
+      width: 17px;
+      height: 17px;
+    }
+
+    /* ---------- Floating bottom navigation ---------- */
+
+    .mobile-nav {
+      position: fixed;
+      z-index: 60;
+      inset: auto max(14px, var(--safe-right)) calc(10px + var(--safe-bottom)) max(14px, var(--safe-left));
+      display: flex;
+      gap: 4px;
+      padding: 6px;
+      border: 1px solid var(--iphone-rim);
+      border-radius: 28px;
+      background: var(--iphone-glass);
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(26px) saturate(170%);
+      -webkit-backdrop-filter: blur(26px) saturate(170%);
+    }
+
+    .mobile-nav .nav-link {
+      position: relative;
+      flex: 1 1 0;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      min-width: 0;
+      min-height: 54px;
+      padding: 6px 2px 8px;
+      border-radius: 22px;
+      color: var(--browse-muted);
+      font-size: 11px;
+      font-weight: 550;
+      line-height: 1.15;
+      transition: transform 120ms ease-out, background-color 160ms ease-out, color 160ms ease-out;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .mobile-nav .nav-link:active {
+      transform: scale(0.94);
+    }
+
+    .mobile-nav .nav-icon {
+      display: grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      font-size: 20px;
+      line-height: 1;
+    }
+
+    .mobile-nav .nav-icon svg {
+      width: 23px;
+      height: 23px;
+    }
+
+    .mobile-nav .nav-label {
+      max-width: 100%;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    /* Selected state is shape + weight + dot, never colour alone. */
+    .mobile-nav .nav-link.active {
+      color: var(--control-accent);
+      background: color-mix(in srgb, var(--control-accent) 14%, transparent);
+      font-weight: 700;
+    }
+
+    .mobile-nav .nav-link.active::after {
+      content: '';
+      position: absolute;
+      bottom: 3px;
+      left: 50%;
+      width: 4px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--control-accent);
+      transform: translateX(-50%);
+    }
+
+    /* ---------- Navigation drawer ---------- */
+
+    .app-shell .sidebar.mobile-open {
+      z-index: 80;
+      inset: calc(10px + var(--safe-top)) auto auto max(10px, var(--safe-left));
+      width: min(330px, calc(100vw - 20px - var(--safe-left) - var(--safe-right)));
+      max-height: calc(100dvh - 20px - var(--safe-top) - var(--safe-bottom));
+      padding: 16px 12px calc(16px + var(--safe-bottom));
+      border: 1px solid var(--iphone-rim);
+      border-radius: 28px;
+      background: var(--iphone-glass-strong);
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(28px) saturate(160%);
+      -webkit-backdrop-filter: blur(28px) saturate(160%);
+      overscroll-behavior: contain;
+    }
+
+    .app-shell .sidebar.mobile-open .nav-link {
+      min-height: 50px;
+      border-radius: 16px;
+      font-size: 15px;
+    }
+
+    .app-shell .sidebar.mobile-open .nav-close {
+      min-height: 44px;
+    }
+
+    /* ---------- Page headers & actions ---------- */
+
+    .content .page-header {
+      margin-bottom: 18px;
+    }
+
+    .page-header h1 {
+      font-size: 30px;
+      font-weight: 720;
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+    }
+
+    .page-header p {
+      margin-top: 8px;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+
+    .page-header-actions {
+      gap: 8px;
+      margin-top: 14px;
+    }
+
+    .app-shell :is(.chip, .button, .primary-link, .secondary-link, .feature-entry) {
+      min-height: 44px;
+      border-radius: 999px;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .app-shell .feature-entry {
+      padding-inline: 16px;
+    }
+
+    /* ---------- Inputs: 16px stops iOS focus zoom ---------- */
+
+    :is(.app-shell, .session-gate, dialog)
+      :is(input, select, textarea):not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='hidden']) {
+      font-size: 16px;
+    }
+
+    :is(.app-shell, .session-gate, dialog) :is(select, textarea) {
+      min-height: 48px;
+      border-radius: 14px;
+    }
+
+    /* ---------- Discovery: sticky search, scrollable filters ---------- */
+
+    .discovery-search {
+      position: sticky;
+      top: calc(8px + var(--safe-top));
+      z-index: 35;
+      margin-inline: -6px;
+      padding: 6px;
+      border: 1px solid var(--iphone-rim);
+      border-radius: 24px;
+      background: var(--iphone-glass);
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(24px) saturate(165%);
+      -webkit-backdrop-filter: blur(24px) saturate(165%);
+    }
+
+    .discovery-search .search-box {
+      min-height: 52px;
+      margin: 0;
+      padding: 4px 6px 4px 16px;
+      border: 0;
+      border-radius: 18px;
+      background: color-mix(in srgb, var(--browse-surface) 72%, transparent);
+      box-shadow: none;
+    }
+
+    .discovery-search .search-box input {
+      min-height: 44px;
+      font-size: 16px;
+    }
+
+    .discovery-search .search-box > button {
+      min-height: 44px;
+      padding-inline: 18px;
+      border-radius: 14px;
+    }
+
+    .discovery-search > p {
+      margin: 8px 10px 4px;
+      font-size: 12.5px;
+    }
+
+    .search-combobox-dropdown {
+      border: 1px solid var(--iphone-rim);
+      border-radius: 18px;
+      background: var(--iphone-glass-strong);
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(24px) saturate(160%);
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      overscroll-behavior: contain;
+    }
+
+    .search-suggestion-item {
+      min-height: 48px;
+    }
+
+    /* Segmented filters: one swipeable row, real 44px targets.
+       min-block-size lifts the effective height past the upstream
+       min-height !important without fighting the cascade layers. */
+    .content .filter-row {
+      flex-wrap: nowrap;
+      gap: 10px;
+      margin-inline: -16px;
+      padding: 2px 16px 6px;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .content .filter-row::-webkit-scrollbar,
+    .domain-nav::-webkit-scrollbar,
+    .feed-tabs::-webkit-scrollbar,
+    .shelf-track::-webkit-scrollbar {
+      display: none;
+    }
+
+    .segmented-tabs {
+      flex: 0 0 auto;
+      padding: 4px;
+      border: 1px solid var(--iphone-rim);
+      background: color-mix(in srgb, var(--browse-surface) 66%, transparent);
+      backdrop-filter: blur(16px) saturate(150%);
+      -webkit-backdrop-filter: blur(16px) saturate(150%);
+    }
+
+    .segmented-tab {
+      min-block-size: 44px;
+      padding-inline: 18px;
+      font-size: 14px;
+    }
+
+    /* Upstream pins the active tab surface with !important; an accent
+       inset ring keeps the selected state unmistakable in both themes. */
+    .segmented-tab.active {
+      font-weight: 700;
+      box-shadow:
+        inset 0 0 0 1.5px var(--control-accent),
+        0 6px 16px color-mix(in srgb, var(--control-accent) 28%, transparent);
+    }
+
+    /* Domain / feed tabs as tonal pills with a filled active state. */
+    .app-shell :is(.domain-nav, .feed-tabs) {
+      gap: 8px;
+      margin-inline: -16px;
+      padding: 4px 16px 12px;
+      border-bottom: 0;
+      scroll-padding-inline: 16px;
+    }
+
+    .app-shell :is(.domain-nav, .feed-tabs) a {
+      min-height: 44px;
+      padding: 8px 16px;
+      border: 1px solid var(--iphone-rim);
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--browse-surface) 62%, transparent);
+      color: var(--browse-muted);
+      font-size: 14px;
+      font-weight: 580;
+      transition: transform 120ms ease-out, background-color 150ms ease-out, color 150ms ease-out;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .app-shell :is(.domain-nav, .feed-tabs) a:active {
+      transform: scale(0.96);
+    }
+
+    .app-shell :is(.domain-nav, .feed-tabs) a.active {
+      border-color: transparent;
+      background: var(--control-accent);
+      color: var(--on-action, #fff);
+      font-weight: 700;
+      box-shadow: 0 8px 20px color-mix(in srgb, var(--control-accent) 34%, transparent);
+    }
+
+    .app-shell .domain-nav a.active::after {
+      content: none;
+    }
+
+    /* ---------- Cover grid & cards ---------- */
+
+    .work-grid:not(.list-view):not([data-user-cols='true']) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 20px 12px;
+    }
+
+    .browse-cover-card {
+      border-radius: 18px;
+    }
+
+    .browse-cover-frame {
+      border-radius: 18px;
+      box-shadow:
+        inset 0 0 0 0.5px var(--cover-inner-border, var(--browse-border)),
+        0 10px 26px rgb(8 12 20 / 14%);
+      transition: transform 140ms ease-out, box-shadow 180ms ease-out;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    :root[data-theme='dark'] .browse-cover-frame {
+      box-shadow:
+        inset 0 0 0 0.5px var(--cover-inner-border, var(--browse-border)),
+        0 12px 30px rgb(0 0 0 / 42%);
+    }
+
+    .browse-cover-card:active .browse-cover-frame {
+      transform: scale(0.982);
+    }
+
+    .browse-cover-link {
+      padding: 10px;
+    }
+
+    .browse-badge {
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 650;
+      background: rgb(8 11 16 / 62%);
+      backdrop-filter: blur(10px) saturate(140%);
+      -webkit-backdrop-filter: blur(10px) saturate(140%);
+    }
+
+    .browse-cover-bottom-scrim {
+      margin: auto -10px -10px;
+      padding: 30px 10px 9px;
+      background: linear-gradient(to top, rgb(5 8 13 / 86%), rgb(5 8 13 / 38%) 58%, transparent);
+      font-size: 11.5px;
+      font-weight: 560;
+    }
+
+    .browse-card-progress {
+      height: 4px;
+    }
+
+    /* Slim 40px visual with a 44px touch target via the ::after halo. */
+    .browse-card-menu-btn {
+      top: 8px;
+      inset-inline-end: 8px;
+      min-inline-size: 40px;
+      min-block-size: 40px;
+      background: rgb(8 11 16 / 52%);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+
+    .browse-card-menu-btn::after {
+      content: '';
+      position: absolute;
+      inset: -4px;
+      border-radius: 50%;
+    }
+
+    .browse-card-body {
+      padding: 10px 2px 0;
+    }
+
+    .browse-card-title {
+      font-size: 14px;
+      font-weight: 640;
+      line-height: 1.42;
+      letter-spacing: -0.005em;
+    }
+
+    .browse-card-subtitle {
+      margin-top: 2px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--browse-muted);
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 1;
+      overflow: hidden;
+    }
+
+    /* List view keeps a calm surface card. */
+    .list-view .browse-cover-card {
+      border-radius: 20px;
+      padding: 12px;
+      box-shadow: 0 8px 24px rgb(8 12 20 / 7%);
+    }
+
+    /* ---------- Shelves: edge-to-edge swipe with snap ---------- */
+
+    .content-shelf {
+      margin-block: 28px 34px;
+    }
+
+    .content-shelf .section-header {
+      margin-bottom: 14px;
+    }
+
+    .content-shelf h3,
+    .domain-heading h2 {
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+
+    .shelf-track {
+      gap: 12px;
+      margin-inline: -16px;
+      padding: 4px 16px 14px;
+      scroll-padding-inline: 16px;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .shelf-actions a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding-inline: 8px;
+    }
+
+    .continue-card {
+      border-radius: 20px;
+      background: var(--browse-surface);
+      box-shadow: 0 10px 28px rgb(8 12 20 / 8%);
+    }
+
+    /* ---------- Detail ---------- */
+
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      margin-bottom: 14px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .detail-layout {
+      gap: 18px;
+    }
+
+    .detail-cover {
+      border-radius: 20px;
+      box-shadow: 0 16px 38px rgb(8 12 20 / 20%);
+    }
+
+    .detail-layout h1 {
+      font-size: 24px;
+      font-weight: 720;
+      line-height: 1.32;
+      letter-spacing: -0.02em;
+    }
+
+    .detail-layout .action-row {
+      gap: 10px;
+      margin-block: 18px;
+    }
+
+    .detail-layout .action-row .primary-link {
+      flex: 1 1 160px;
+      min-height: 52px;
+      font-size: 16px;
+      font-weight: 700;
+      box-shadow: 0 10px 24px color-mix(in srgb, var(--control-accent) 32%, transparent);
+    }
+
+    .detail-layout .action-row :is(.secondary-link, .chip) {
+      min-height: 52px;
+      padding-inline: 18px;
+    }
+
+    .tag-row {
+      gap: 8px;
+    }
+
+    .tag-row .chip,
+    .detail-tag {
+      min-height: 40px;
+    }
+
+    .chapter-list,
+    .settings-list {
+      border: 1px solid var(--iphone-rim);
+      border-radius: 20px;
+      background: var(--browse-surface);
+      box-shadow: 0 8px 24px rgb(8 12 20 / 6%);
+    }
+
+    .chapter-list a,
+    .settings-list a {
+      min-height: 56px;
+      padding-inline: 18px;
+      font-size: 15px;
+    }
+
+    .chapter-list a:active,
+    .settings-list a:active {
+      background: var(--control-surface);
+    }
+
+    .work-facts {
+      gap: 14px;
+      border-radius: 20px;
+    }
+
+    /* ---------- Sheets & dialogs: bottom-sheet feel ---------- */
+
+    dialog.adaptive-sheet {
+      border: 1px solid var(--iphone-rim);
+      border-bottom: 0;
+      border-radius: 28px 28px 0 0;
+      background: var(--iphone-glass-strong);
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(28px) saturate(160%);
+      -webkit-backdrop-filter: blur(28px) saturate(160%);
+    }
+
+    dialog.adaptive-sheet[open] {
+      animation: iphone-sheet-in 300ms cubic-bezier(0.32, 0.72, 0.24, 1);
+    }
+
+    dialog.adaptive-sheet::backdrop,
+    dialog.confirm-dialog::backdrop,
+    dialog.collection-dialog::backdrop {
+      background: rgb(4 7 12 / 56%);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+    }
+
+    .adaptive-sheet-handle {
+      padding-top: 12px;
+    }
+
+    .adaptive-sheet-handle span {
+      width: 42px;
+      height: 5px;
+    }
+
+    .adaptive-sheet-header {
+      padding: 12px 20px 14px;
+    }
+
+    .adaptive-sheet-header h2 {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .adaptive-sheet-body {
+      padding: 16px 20px calc(22px + var(--safe-bottom));
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .adaptive-sheet-footer {
+      gap: 10px;
+      padding: 12px 20px calc(14px + var(--safe-bottom));
+      background: transparent;
+    }
+
+    .adaptive-sheet-footer > * {
+      flex: 1;
+      min-height: 50px;
+    }
+
+    dialog.confirm-dialog,
+    dialog.collection-dialog {
+      width: calc(100vw - 32px);
+      max-height: calc(100dvh - 32px - var(--safe-top) - var(--safe-bottom));
+      border-radius: 26px;
+      box-shadow: var(--iphone-shadow);
+    }
+
+    dialog.confirm-dialog[open],
+    dialog.collection-dialog[open] {
+      animation: iphone-dialog-in 260ms cubic-bezier(0.32, 0.72, 0.24, 1);
+    }
+
+    .confirm-dialog-actions > *,
+    .collection-dialog-actions > * {
+      min-height: 50px;
+      padding-inline: 20px;
+    }
+
+    @keyframes iphone-sheet-in {
+      from {
+        transform: translateY(56px);
+        opacity: 0.4;
+      }
+    }
+
+    @keyframes iphone-dialog-in {
+      from {
+        transform: translateY(22px) scale(0.97);
+        opacity: 0;
+      }
+    }
+
+    /* ---------- Reader & player chrome ---------- */
+
+    .mobile-reading-shell .reader-top {
+      padding: calc(10px + var(--safe-top)) max(16px, var(--safe-right)) 10px max(16px, var(--safe-left));
+      background: var(--iphone-glass);
+      box-shadow: none;
+      border-bottom: 1px solid var(--iphone-rim);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+    }
+
+    .mobile-reading-shell > nav.reader-controls {
+      top: calc(64px + var(--safe-top));
+      inset-inline: max(12px, var(--safe-left)) max(12px, var(--safe-right));
+      padding: 6px;
+      border: 1px solid var(--iphone-rim);
+      border-radius: 20px;
+      background: var(--iphone-glass);
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+    }
+
+    .mobile-reading-shell > nav.reader-controls > :is(a, button) {
+      min-height: 44px;
+      border-radius: 14px;
+    }
+
+    .mobile-reading-trigger {
+      inset-inline-end: max(14px, var(--safe-right));
+      bottom: calc(14px + var(--safe-bottom));
+      width: 50px;
+      height: 50px;
+      border: 1px solid var(--iphone-rim);
+      background: var(--iphone-glass);
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(20px) saturate(160%);
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
+      opacity: 0.94;
+    }
+
+    .mobile-reading-trigger:active {
+      transform: scale(0.94);
+    }
+
+    .mobile-reading-panel {
+      inset-inline: max(12px, var(--safe-left)) max(12px, var(--safe-right));
+      bottom: calc(76px + var(--safe-bottom));
+      max-height: calc(100dvh - 190px - var(--safe-top) - var(--safe-bottom));
+      border-radius: 26px;
+      background: var(--iphone-glass-strong);
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(26px) saturate(160%);
+      -webkit-backdrop-filter: blur(26px) saturate(160%);
+    }
+
+    .mobile-reading-shell .image-reader-pagination {
+      bottom: calc(10px + var(--safe-bottom));
+    }
+
+    .reader-floating-bar {
+      border-radius: 22px;
+      background: var(--iphone-glass);
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(22px) saturate(160%);
+      -webkit-backdrop-filter: blur(22px) saturate(160%);
+    }
+
+    .comic-reader > .reader-floating-bar {
+      position: sticky;
+      bottom: calc(12px + var(--safe-bottom));
+      z-index: 25;
+      margin-inline: 12px;
+    }
+
+    .reader-canvas {
+      border-radius: 0;
+    }
+
+    .media-stage > video {
+      max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom));
+    }
+
+    .media-caption {
+      padding-inline: max(16px, var(--safe-left)) max(16px, var(--safe-right));
+    }
+
+    /* ---------- Session gate, app lock, toasts, states ---------- */
+
+    .session-gate {
+      padding: calc(20px + var(--safe-top)) 18px calc(20px + var(--safe-bottom));
+    }
+
+    .session-gate .session-panel {
+      border-radius: 30px;
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(26px) saturate(160%);
+      -webkit-backdrop-filter: blur(26px) saturate(160%);
+    }
+
+    .session-gate :is(button, .primary-link) {
+      min-height: 52px;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .app-lock-overlay {
+      padding: calc(24px + var(--safe-top)) 20px calc(24px + var(--safe-bottom));
+    }
+
+    .app-lock-card {
+      border-radius: 30px;
+      box-shadow: var(--iphone-shadow);
+    }
+
+    .app-lock-card :is(button, .primary-link) {
+      min-height: 52px;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .toast-host {
+      inset-inline: 18px;
+      bottom: calc(88px + var(--safe-bottom));
+    }
+
+    .toast-pill {
+      border-radius: 999px;
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(20px) saturate(160%);
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
+    }
+
+    .status,
+    .empty-state,
+    .settings-panel {
+      border-radius: 22px;
+    }
+
+    .settings-index-link {
+      min-height: 60px;
+      padding-inline: 6px;
+    }
+
+    /* Short landscape phones (video / reading): shrink chrome, keep targets. */
+    @media (max-height: 500px) and (orientation: landscape) {
+      .mobile-nav .nav-link {
+        min-height: 48px;
+        padding-block: 4px 6px;
+      }
+
+      .mobile-nav .nav-label {
+        display: none;
+      }
+
+      .has-root-navigation .main-column {
+        padding-bottom: calc(82px + var(--safe-bottom));
+      }
+
+      .page-header h1 {
+        font-size: 24px;
+      }
+    }
+  }
+
+  /* Reduced transparency: glass becomes solid, layout unchanged. */
+  @media (max-width: 839px) and (prefers-reduced-transparency: reduce) {
+    .app-shell .topbar,
+    .mobile-nav,
+    .app-shell .sidebar.mobile-open,
+    .discovery-search,
+    .search-combobox-dropdown,
+    dialog.adaptive-sheet,
+    .mobile-reading-shell .reader-top,
+    .mobile-reading-shell > nav.reader-controls,
+    .mobile-reading-trigger,
+    .mobile-reading-panel,
+    .reader-floating-bar,
+    .toast-pill {
+      background: var(--browse-surface);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+  }
+
+  /* Reduced motion: no slide/scale theatre. */
+  @media (max-width: 839px) and (prefers-reduced-motion: reduce) {
+    dialog.adaptive-sheet[open],
+    dialog.confirm-dialog[open],
+    dialog.collection-dialog[open] {
+      animation: none;
+    }
+
+    .mobile-nav .nav-link,
+    .browse-cover-frame,
+    .app-shell :is(.domain-nav, .feed-tabs) a,
+    .mobile-reading-trigger {
+      transition: none;
+    }
+
+    .mobile-nav .nav-link:active,
+    .browse-cover-card:active .browse-cover-frame,
+    .app-shell :is(.domain-nav, .feed-tabs) a:active,
+    .mobile-reading-trigger:active {
+      transform: none;
+    }
+  }
+
+  /* Forced colours: hand the palette back to the system. */
+  @media (max-width: 839px) and (forced-colors: active) {
+    .app-shell,
+    :root[data-theme='dark'] .app-shell {
+      background: Canvas;
+    }
+
+    .app-shell .topbar,
+    .mobile-nav,
+    .app-shell .sidebar.mobile-open,
+    .discovery-search,
+    dialog.adaptive-sheet,
+    .mobile-reading-panel,
+    .reader-floating-bar {
+      background: Canvas;
+      border-color: CanvasText;
+      box-shadow: none;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+
+    .mobile-nav .nav-link.active,
+    .segmented-tab.active,
+    .app-shell :is(.domain-nav, .feed-tabs) a.active {
+      outline: 2px solid Highlight;
+      box-shadow: none;
+    }
+
+    .browse-cover-frame,
+    .detail-cover {
+      box-shadow: none;
+    }
+  }
+}
