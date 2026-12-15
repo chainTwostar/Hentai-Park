@@ -614,8 +614,14 @@ export function ImageReaderLayout({
               {renderPage(
                 index,
                 prefs.ready &&
-                  ((layout === 'scroll' && visiblePages.has(index)) ||
-                    (index >= Math.max(0, start - Number(p.preloadPages)) && index < start + step + Number(p.preloadPages))),
+                  ((layout === 'scroll' &&
+                    // Progressive window: current page + ~10 ahead get real
+                    // images; the rest stay ratio placeholders until scrolled to.
+                    index >= Math.max(0, (visiblePages.size ? Math.min(...visiblePages) : page) - 2) &&
+                    index <= (visiblePages.size ? Math.max(...visiblePages) : page) + 10) ||
+                    (layout !== 'scroll' &&
+                      index >= Math.max(0, start - Number(p.preloadPages)) &&
+                      index < start + step + Number(p.preloadPages))),
                 cropMargins,
               )}
               <figcaption hidden={!p.readerShowPageNumber}>

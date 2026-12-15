@@ -23,6 +23,42 @@ import { RecordingControls } from '../recording-controls.js';
 import { MediaLightboxModal, type LightboxMediaItem } from '../shared/media-lightbox.js';
 import { ControlledWebPlayer } from '../web-player.js';
 
+/* Progressive image window: only ~10 images ahead of the furthest
+ * near-viewport image get a real src; the rest stay as ratio placeholders.
+ * Scrolling forward expands the window batch by batch. */
+export const IMAGE_WINDOW = 10;
+type ImageWindowGroup = { max: number; listeners: Set<() => void> };
+const imageWindows = new Map<string, ImageWindowGroup>();
+function imageWindow(group: string): ImageWindowGroup {
+  let entry = imageWindows.get(group);
+  if (!entry) {
+    entry = { max: IMAGE_WINDOW - 1, listeners: new Set() };
+    imageWindows.set(group, entry);
+    if (imageWindows.size > 32) imageWindows.delete(imageWindows.keys().next().value!);
+  }
+  return entry;
+}
+function reportImageNear(group: string, index: number) {
+  const entry = imageWindow(group);
+  const next = index + IMAGE_WINDOW - 1;
+  if (next > entry.max) {
+    entry.max = next;
+    entry.listeners.forEach((fn) => fn());
+  }
+}
+function useImageWindow(group: string | undefined, index: number | undefined): boolean {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!group || index === undefined) return;
+    const entry = imageWindow(group);
+    const listener = () => setTick((v) => v + 1);
+    entry.listeners.add(listener);
+    return () => { entry.listeners.delete(listener); };
+  }, [group, index]);
+  if (!group || index === undefined) return true;
+  return index <= imageWindow(group).max;
+}
+
 export function AuthorizedImage({
   authorization,
   alt,
@@ -35,6 +71,8 @@ export function AuthorizedImage({
   controlled = false,
   className = '',
   retryLabel = t('重试此页'),
+  windowGroup,
+  windowIndex,
 }: {
   authorization: NonNullable<ReaderPayload['pages']>[number]['mediaAuthorization'];
   alt: string;
@@ -47,6 +85,8 @@ export function AuthorizedImage({
   controlled?: boolean;
   className?: string;
   retryLabel?: string;
+  windowGroup?: string;
+  windowIndex?: number;
 }) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const imageRef = useRef<HTMLImageElement>(null);
@@ -62,6 +102,7 @@ export function AuthorizedImage({
   const [error, setError] = useState<string>();
   const scrollAtRetry = useRef<number | undefined>(undefined);
   const direct = directImageUrl(authorization);
+  const inWindow = useImageWindow(windowGroup, windowIndex);
   const needsCanvas = Boolean(transform || cropMargins);
 
   useEffect(() => {
@@ -74,7 +115,7 @@ export function AuthorizedImage({
     const update = () => {
       const value = visible && !document.hidden;
       setNear(value);
-      if (value) setEverNear(true);
+      if (value) { setEverNear(true); if (windowGroup && windowIndex !== undefined) reportImageNear(windowGroup, windowIndex); }
     };
     const check = () => {
       const box = node.getBoundingClientRect();
@@ -103,11 +144,11 @@ export function AuthorizedImage({
       window.removeEventListener('resize', check);
       document.removeEventListener('visibilitychange', update);
     };
-  }, [active]);
+  }, [active, windowGroup, windowIndex]);
 
   useEffect(() => {
     setError(undefined);
-    if ((!near && !everNear && !controlled) || !authorization || direct) return;
+    if ((!near && !everNear && !inWindow && !controlled) || !authorization || direct) return;
     setFallbackToken(undefined);
     const abort = new AbortController();
     let live = true;
@@ -123,9 +164,9 @@ export function AuthorizedImage({
       live = false;
       abort.abort();
     };
-  }, [authorization, direct, retryGeneration, attempt, near, everNear, controlled]);
+  }, [authorization, direct, retryGeneration, attempt, near, everNear, inWindow, controlled]);
 
-  const shouldRender = near || everNear || (controlled && active);
+  const shouldRender = near || everNear || inWindow || (controlled && active);
   const resolvedSrc = !shouldRender
     ? undefined
     : direct
@@ -449,7 +490,7 @@ function ArticleContent({
                 if (pos >= 0) setLightboxIndex(pos);
               }}
             >
-              <AuthorizedImage authorization={block.mediaAuthorization} alt={t('正文图片 ') + (index + 1)} />
+              <AuthorizedImage authorization={block.mediaAuthorization} alt={t('正文图片 ') + (index + 1)} windowGroup={'article:' + reader.source + ':' + reader.workId + ':' + reader.title} windowIndex={imageBlocks.findIndex((b) => b.id === String(index))} />
             </button>
           ) : (
             <section className="article-video" aria-label={t('帖内视频 ') + (index + 1)}>
@@ -970,6 +1011,9 @@ export function ReaderPage({
     (value) => {
       if (value.webPlayer) void api.webPlayerControl(value.webPlayer.controlUrl, { action: 'close' }, true).catch(() => undefined);
     },
+    // Re-entering the same chapter within 30min reuses the payload (no refetch);
+    // webPlayer sessions are never cached (they must be created/closed live).
+    { cacheKey: 'reader:' + JSON.stringify([source, workId, chapterId, showBlocked]), cacheTtlMs: 30 * 60 * 1000, refreshKey: attempt, shouldCache: (value) => !value.webPlayer },
   );
 
   useEffect(() => {

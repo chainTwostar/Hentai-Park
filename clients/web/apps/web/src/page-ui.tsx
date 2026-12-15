@@ -1,5 +1,5 @@
 // 页面公共组件及读取状态管理。刷新沿用当前请求，旧请求失效后不再提交结果。
-import { useContext, useEffect, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CoverCardSkeleton, EmptyState, StatusMessage } from '@hentai-park/design-system';
 import { ApiError } from './api.js';
 import { AppNavigate, navigateClick } from './app/app-context.js';
@@ -19,18 +19,20 @@ function cacheAsync(key: string, data: unknown) {
 if (typeof window !== 'undefined') window.addEventListener('hp:browse-invalidated', () => asyncCache.clear());
 export function errorMessage(error: unknown) { if (error instanceof ApiError) return error.message; return error instanceof Error ? error.message : t("无法加载内容"); }
 
-export function useAsync<T>(load: (signal: AbortSignal) => Promise<T>, deps: React.DependencyList, releaseDiscarded?: (data: T) => void, options?: { refreshKey?: unknown; cacheKey?: string }) {
+export function useAsync<T>(load: (signal: AbortSignal) => Promise<T>, deps: React.DependencyList, releaseDiscarded?: (data: T) => void, options?: { refreshKey?: unknown; cacheKey?: string; cacheTtlMs?: number; shouldCache?: (data: T) => boolean }) {
   const [attempt, setAttempt] = useState(0);
   const [resumeRefresh, setResumeRefresh] = useState(0);
   const keys = [...deps, attempt];
   const refreshKey = options?.refreshKey;
   const sameKeys = (other: React.DependencyList) => other.length === keys.length && keys.every((value,index)=>Object.is(value,other[index]));
   const cacheKey = options?.cacheKey;
-  const cached = cacheKey ? asyncCache.get(cacheKey) : undefined;
-  const [state, setState] = useState<{ data?: T; loading: boolean; refreshing?: boolean; error?: unknown; keys: React.DependencyList; refreshKey?: unknown }>({ data: cached?.data as T | undefined, loading: cached?.data === undefined, refreshing: cached?.data !== undefined, keys, refreshKey });
+  const cachedEntry = cacheKey ? asyncCache.get(cacheKey) : undefined;
+  const cached = cachedEntry && (!options?.cacheTtlMs || Date.now() - cachedEntry.written < options.cacheTtlMs) ? cachedEntry : undefined;
+  const [state, setState] = useState<{ data?: T; loading: boolean; refreshing?: boolean; error?: unknown; keys: React.DependencyList; refreshKey?: unknown }>({ data: cached?.data as T | undefined, loading: cached?.data === undefined, refreshing: cached?.data !== undefined && !options?.cacheTtlMs, keys, refreshKey });
   useEffect(() => { const retry = () => setAttempt((value) => value + 1); window.addEventListener('hp:retry-read', retry); return () => window.removeEventListener('hp:retry-read', retry); }, []);
   useEffect(() => { const resume = () => { if (state.loading || state.refreshing || state.error) { if (state.data !== undefined && !releaseDiscarded) setResumeRefresh(value=>value+1); else setAttempt(value=>value+1); } }; window.addEventListener('hp:resume-read', resume); return () => window.removeEventListener('hp:resume-read', resume); }, [state.loading, state.refreshing, state.error, state.data, Boolean(releaseDiscarded)]);
-  useEffect(() => { let active = true; let resolvedData: T | undefined; const abort = new AbortController(); setState(previous => { const data = !releaseDiscarded && sameKeys(previous.keys) ? previous.data : (cacheKey ? asyncCache.get(cacheKey)?.data as T | undefined : undefined); return { data, loading: data === undefined, refreshing: data !== undefined, keys, refreshKey }; }); void load(abort.signal).then((data) => { if (cacheKey) cacheAsync(cacheKey, data); if (active) { resolvedData = data; setState({ data, loading: false, refreshing: false, error: undefined, keys, refreshKey }); } else releaseDiscarded?.(data); }).catch((error) => { if (active) setState(previous => ({ data: !releaseDiscarded && sameKeys(previous.keys) ? previous.data : (cacheKey ? asyncCache.get(cacheKey)?.data as T | undefined : undefined), loading: false, refreshing: false, error, keys, refreshKey })); }); return () => { active = false; abort.abort(); if (resolvedData !== undefined) releaseDiscarded?.(resolvedData); }; }, [...deps, attempt, refreshKey, resumeRefresh]);
+  const initialRefreshKey = useRef(refreshKey);
+  useEffect(() => { const fresh = cacheKey && options?.cacheTtlMs ? asyncCache.get(cacheKey) : undefined; if (attempt === 0 && fresh && Date.now() - fresh.written < (options?.cacheTtlMs ?? 0) && Object.is(refreshKey, initialRefreshKey.current)) { setState({ data: fresh.data as T, loading: false, refreshing: false, error: undefined, keys, refreshKey }); return; } let active = true; let resolvedData: T | undefined; const abort = new AbortController(); setState(previous => { const data = !releaseDiscarded && sameKeys(previous.keys) ? previous.data : (cacheKey ? asyncCache.get(cacheKey)?.data as T | undefined : undefined); return { data, loading: data === undefined, refreshing: data !== undefined, keys, refreshKey }; }); void load(abort.signal).then((data) => { if (cacheKey && (options?.shouldCache?.(data) ?? true)) cacheAsync(cacheKey, data); if (active) { resolvedData = data; setState({ data, loading: false, refreshing: false, error: undefined, keys, refreshKey }); } else releaseDiscarded?.(data); }).catch((error) => { if (active) setState(previous => ({ data: !releaseDiscarded && sameKeys(previous.keys) ? previous.data : (cacheKey ? asyncCache.get(cacheKey)?.data as T | undefined : undefined), loading: false, refreshing: false, error, keys, refreshKey })); }); return () => { active = false; abort.abort(); if (resolvedData !== undefined) releaseDiscarded?.(resolvedData); }; }, [...deps, attempt, refreshKey, resumeRefresh]);
   if (!sameKeys(state.keys)) return {data:undefined,loading:true,refreshing:false,error:undefined};
   if (!Object.is(state.refreshKey,refreshKey)) { const data = releaseDiscarded ? undefined : state.data; return {data,loading:data===undefined,refreshing:data!==undefined,error:undefined}; }
   return state;

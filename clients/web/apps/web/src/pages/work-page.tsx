@@ -127,7 +127,7 @@ export function WorkPage({
     },
     [source, id, directory, requestedChapter],
     undefined,
-    { cacheKey: 'work:' + JSON.stringify([source, id, directory, requestedChapter]), refreshKey: readRetry },
+    { cacheKey: 'work:' + JSON.stringify([source, id, directory, requestedChapter]), cacheTtlMs: 30 * 60 * 1000, refreshKey: readRetry },
   );
   const historyVersion = useServerVersion();
   const resume = useAsync(() => api.history({ source, workId: id, resume: true, limit: 1 }), [source, id, historyVersion]);

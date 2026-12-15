@@ -918,14 +918,16 @@
     }
 
     .hp-m {
-      padding-top: calc(6px + var(--safe-top));
+      /* Fixed header height is measured in JS (--hp-m-header-h). */
+      padding-top: calc(var(--hp-m-header-h, 132px) + 24px + var(--safe-top));
     }
 
     .hp-m-top {
-      position: sticky;
+      position: fixed;
       top: calc(8px + var(--safe-top));
-      z-index: 30;
-      margin-bottom: 16px;
+      left: max(16px, var(--safe-left));
+      right: max(16px, var(--safe-right));
+      z-index: 45;
       padding: 12px;
       border: 1px solid var(--iphone-rim);
       border-radius: 22px;
@@ -1176,8 +1178,8 @@
 
     .hp-m-sitebar {
       position: fixed;
-      left: max(10px, var(--safe-left));
-      right: max(10px, var(--safe-right));
+      left: max(16px, var(--safe-left));
+      right: max(16px, var(--safe-right));
       bottom: calc(10px + var(--safe-bottom));
       z-index: 40;
       display: flex;
@@ -1446,6 +1448,31 @@
     .hp-m-sheet-reset:active {
       transform: scale(0.96);
     }
+    .hp-m-sheet-eye {
+      flex: none;
+      width: 48px;
+      height: 52px;
+      border: 0;
+      border-radius: 12px;
+      background: none;
+      font-size: 19px;
+      cursor: pointer;
+    }
+
+    .hp-m-sheet-row.is-hidden-site {
+      opacity: 0.45;
+    }
+
+    .hp-m-sheet-badge {
+      flex: none;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--control-accent) 16%, transparent);
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
 
     .hp-m-skeleton {
       aspect-ratio: 16 / 11;

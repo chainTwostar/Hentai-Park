@@ -9,7 +9,7 @@
  */
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { confirmAction } from '@hentai-park/design-system';
-import { api, directImageUrl, type ApiWork, type Source } from '../api.js';
+import { api, ApiError, directImageUrl, request, type ApiWork, type Source } from '../api.js';
 import { SourceCatalog, navigateClick } from '../app/app-context.js';
 import { CoverImage } from '../cover-image.js';
 import { pluginText } from '../i18n.js';
@@ -35,6 +35,24 @@ const SEEN_KEY = 'hp-seen-v1';
 const SEEN_LIMIT = 5000;
 const SITE_KEY = 'hp-m-site';
 const ORDER_KEY = 'hp-m-site-order';
+const HIDDEN_KEY = 'hp-m-site-hidden';
+const LOGIN_KEY = 'hp-m-login-required';
+const CACHE_KEY = 'hp-m-cache-v1';
+const CACHE_TTL = 30 * 60 * 1000;
+
+function loadIdList(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch { return []; }
+}
+function saveIdList(key: string, list: string[]) {
+  try {
+    if (list.length) localStorage.setItem(key, JSON.stringify(list));
+    else localStorage.removeItem(key);
+  } catch { /* in-memory only */ }
+}
 
 function loadOrder(): string[] {
   try {
@@ -91,7 +109,7 @@ function saveSeen(list: string[]) {
 
 /* ---------------- site helpers ---------------- */
 
-type SiteInfo = { source: Source; name: string; feed: string; filters: string };
+type SiteInfo = { source: Source; name: string; feed: string; filters: string; requiresLogin: boolean; hasAccount: boolean };
 
 function siteInfo(source: Source): SiteInfo | null {
   const manifest = source.manifest ?? {};
@@ -109,7 +127,15 @@ function siteInfo(source: Source): SiteInfo | null {
         .map((option) => [option.key, option.default]),
     ),
   );
-  return { source, name: pluginText(manifest, String(manifest.name ?? source.source)), feed, filters };
+  const account = manifest.account as Record<string, unknown> | undefined;
+  return {
+    source,
+    name: pluginText(manifest, String(manifest.name ?? source.source)),
+    feed,
+    filters,
+    requiresLogin: account?.required === true,
+    hasAccount: Boolean(account),
+  };
 }
 
 type PageData = { items: ApiWork[]; nextCursor: string | null };
@@ -142,6 +168,46 @@ function preloadCovers(items: ApiWork[]) {
 const PAGE_SIZE = 10;
 const JUMP_LIMIT = 50;
 
+/* ---- appreciation cache: module-level + sessionStorage, 30min TTL ----
+ * Returning from detail/reader restores site/page/mode/items/scroll with
+ * zero refetch; each site keeps its own snapshot and page cache. */
+type Snapshot = {
+  site: string; mode: 'list' | 'random'; page: number; items: ApiWork[];
+  randomItems: ApiWork[]; randomNote: string; hasNext: boolean;
+  scrollY: number; shown: string[]; updated: number;
+};
+const pageCache = new Map<string, { data: PageData; updated: number }>();
+const snapshots = new Map<string, Snapshot>();
+const randomPools = new Map<string, { pool: ApiWork[]; nextCursor: string | null; fetchedPages: number }>();
+(function restoreCache() {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { snapshots?: Snapshot[]; pages?: Array<[string, { data: PageData; updated: number }]> };
+    const now = Date.now();
+    for (const snap of parsed.snapshots ?? []) if (now - snap.updated < CACHE_TTL) snapshots.set(snap.site, snap);
+    for (const [key, entry] of parsed.pages ?? []) if (now - entry.updated < CACHE_TTL) pageCache.set(key, entry);
+  } catch { /* fresh start */ }
+})();
+let persistTimer = 0;
+function persistCache() {
+  window.clearTimeout(persistTimer);
+  persistTimer = window.setTimeout(() => {
+    try {
+      sessionStorage.setItem(CACHE_KEY, JSON.stringify({
+        snapshots: [...snapshots.values()],
+        pages: [...pageCache.entries()].slice(-120),
+      }));
+    } catch { /* quota: module cache still works */ }
+  }, 300);
+}
+function freshSnapshot(siteId: string): Snapshot | undefined {
+  const snap = snapshots.get(siteId);
+  if (!snap) return undefined;
+  if (Date.now() - snap.updated >= CACHE_TTL) { snapshots.delete(siteId); return undefined; }
+  return snap;
+}
+
 export function DiscoverMobile({ navigate }: { navigate: (to: string) => void }) {
   const catalog = useContext(SourceCatalog);
   const sites = useMemo<SiteInfo[]>(() => {
@@ -159,34 +225,49 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
     }
   });
   const [orderIds, setOrderIds] = useState<string[]>(loadOrder);
+  const [hiddenIds, setHiddenIds] = useState<string[]>(() => loadIdList(HIDDEN_KEY));
+  const [learnedLoginIds, setLearnedLoginIds] = useState<string[]>(() => loadIdList(LOGIN_KEY));
+  // Login state for sites that declare account.required (or previously
+  // answered LOGIN_REQUIRED): 'out' sites are auto-hidden from the bar.
+  const [loginState, setLoginState] = useState<Record<string, 'in' | 'out'>>({});
   const orderedSites = useMemo(() => applyOrder(sites, orderIds), [sites, orderIds]);
-  const site = orderedSites.find((item) => item.source.source === siteId) ?? orderedSites[0];
+  const loginOutIds = useMemo(() => new Set([
+    ...learnedLoginIds.filter((id) => loginState[id] !== 'in'),
+    ...Object.entries(loginState).filter(([, v]) => v === 'out').map(([id]) => id),
+  ]), [learnedLoginIds, loginState]);
+  const visibleSites = useMemo(
+    () => orderedSites.filter((item) => !hiddenIds.includes(item.source.source) && !loginOutIds.has(item.source.source)),
+    [orderedSites, hiddenIds, loginOutIds],
+  );
+  const site = visibleSites.find((item) => item.source.source === siteId) ?? visibleSites[0];
   const [sheetOpen, setSheetOpen] = useState(false);
 
-  const [mode, setMode] = useState<'list' | 'random'>('list');
-  const [page, setPage] = useState(1);
-  const [items, setItems] = useState<ApiWork[]>([]);
-  const [hasNext, setHasNext] = useState(false);
+  const initialSnap = useRef<Snapshot | undefined>(undefined);
+  if (initialSnap.current === undefined) {
+    let stored = '';
+    try { stored = localStorage.getItem(SITE_KEY) ?? ''; } catch { /* ignore */ }
+    initialSnap.current = freshSnapshot(stored) ?? [...snapshots.values()][0];
+  }
+  const snap0 = initialSnap.current;
+  const [mode, setMode] = useState<'list' | 'random'>(snap0?.mode ?? 'list');
+  const [page, setPage] = useState(snap0?.page ?? 1);
+  const [items, setItems] = useState<ApiWork[]>(snap0?.items ?? []);
+  const [hasNext, setHasNext] = useState(snap0?.hasNext ?? false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [jumpInput, setJumpInput] = useState('');
   const [jumpProgress, setJumpProgress] = useState<string>('');
-  const [randomItems, setRandomItems] = useState<ApiWork[]>([]);
-  const [randomNote, setRandomNote] = useState('');
+  const [randomItems, setRandomItems] = useState<ApiWork[]>(snap0?.randomItems ?? []);
+  const [randomNote, setRandomNote] = useState(snap0?.randomNote ?? '');
   const [seenList, setSeenList] = useState<string[]>(loadSeen);
   const seenSet = useMemo(() => new Set(seenList), [seenList]);
 
-  const cacheRef = useRef(new Map<string, PageData>());
   const abortRef = useRef<AbortController | null>(null);
   const siteRef = useRef<string>('');
-  const randomPoolRef = useRef<{ site: string; pool: ApiWork[]; nextCursor: string | null; fetchedPages: number }>({
-    site: '',
-    pool: [],
-    nextCursor: null,
-    fetchedPages: 0,
-  });
-  const shownRandomRef = useRef(new Set<string>());
+  const shownRandomRef = useRef(new Set<string>(snap0?.shown ?? []));
   const siteBarRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const restoredForRef = useRef<string>('');
 
   const markSeen = useCallback((work: ApiWork) => {
     setSeenList((previous) => {
@@ -200,8 +281,14 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
 
   const fetchPage = useCallback(
     async (info: SiteInfo, target: number, signal: AbortSignal, onProgress?: (p: number) => void): Promise<PageData> => {
-      const cache = cacheRef.current;
       const keyOf = (p: number) => info.source.source + '#' + p;
+      const getCached = (p: number) => {
+        const entry = pageCache.get(keyOf(p));
+        if (!entry) return undefined;
+        if (Date.now() - entry.updated >= CACHE_TTL) { pageCache.delete(keyOf(p)); return undefined; }
+        return entry.data;
+      };
+      const cache = { has: (k: string) => getCached(Number(k.split('#').pop())) !== undefined, get: (k: string) => getCached(Number(k.split('#').pop())) };
       if (cache.has(keyOf(target))) return cache.get(keyOf(target))!;
       // Cursor pagination: walk forward from the deepest cached page.
       let start = target;
@@ -221,7 +308,7 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
           signal,
         );
         current = { items: mergePageItems(result), nextCursor: result.page.nextCursor };
-        cache.set(keyOf(p), current);
+        pageCache.set(keyOf(p), { data: current, updated: Date.now() }); persistCache();
         if (!current.nextCursor && p < target) break;
       }
       return current ?? { items: [], nextCursor: null };
@@ -244,7 +331,7 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
         if (abort.signal.aborted || siteRef.current !== info.source.source) return;
         // If the site ended before the requested page, land on its last page.
         let landed = target;
-        while (landed > 1 && !cacheRef.current.has(info.source.source + '#' + landed)) landed -= 1;
+        while (landed > 1 && !pageCache.has(info.source.source + '#' + landed)) landed -= 1;
         setPage(landed);
         setItems(data.items);
         setHasNext(Boolean(data.nextCursor));
@@ -262,6 +349,17 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
         }
       } catch (reason) {
         if (abort.signal.aborted) return;
+        // A feed that answers LOGIN_REQUIRED/AUTH is auto-hidden from now on.
+        if (reason instanceof ApiError && (reason.code === 'LOGIN_REQUIRED' || reason.code === 'AUTH')) {
+          setLearnedLoginIds((prev) => {
+            if (prev.includes(info.source.source)) return prev;
+            const next = [...prev, info.source.source];
+            saveIdList(LOGIN_KEY, next);
+            return next;
+          });
+          setLoginState((prev) => ({ ...prev, [info.source.source]: 'out' }));
+          return;
+        }
         setError(reason);
         setJumpProgress('');
       } finally {
@@ -271,23 +369,110 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
     [fetchPage],
   );
 
-  // Initial load / site switch.
+  // Initial load / site switch: restore the site's cached snapshot when
+  // fresh (returning from detail/reader = zero refetch, scroll restored),
+  // otherwise load page 1.
   useEffect(() => {
     if (!site) return;
+    const id = site.source.source;
+    siteRef.current = id;
+    try { localStorage.setItem(SITE_KEY, id); } catch { /* ignore */ }
+    const snap = freshSnapshot(id);
+    if (snap && (snap.items.length || snap.randomItems.length)) {
+      setMode(snap.mode);
+      setPage(snap.page);
+      setItems(snap.items);
+      setRandomItems(snap.randomItems);
+      setRandomNote(snap.randomNote);
+      setHasNext(snap.hasNext);
+      setError(null);
+      shownRandomRef.current = new Set(snap.shown);
+      if (restoredForRef.current !== id + ':' + snap.updated) {
+        restoredForRef.current = id + ':' + snap.updated;
+        requestAnimationFrame(() => window.scrollTo({ top: snap.scrollY, behavior: 'auto' }));
+      }
+      return;
+    }
     setMode('list');
     setPage(1);
     setItems([]);
     setRandomItems([]);
     shownRandomRef.current = new Set();
-    randomPoolRef.current = { site: site.source.source, pool: [], nextCursor: null, fetchedPages: 0 };
-    try {
-      localStorage.setItem(SITE_KEY, site.source.source);
-    } catch {
-      /* ignore */
-    }
     void loadList(site, 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [site?.source.source]);
+
+  // Snapshot current state (per site) + scroll position for return restore.
+  useEffect(() => {
+    if (!site || loading) return;
+    if (!items.length && !randomItems.length) return;
+    const id = site.source.source;
+    const previous = snapshots.get(id);
+    snapshots.set(id, {
+      site: id, mode, page, items, randomItems, randomNote, hasNext,
+      scrollY: previous?.scrollY ?? window.scrollY,
+      shown: [...shownRandomRef.current], updated: Date.now(),
+    });
+    persistCache();
+  }, [site?.source.source, mode, page, items, randomItems, randomNote, hasNext, loading]);
+
+  useEffect(() => {
+    let ticking = false;
+    const onScroll = () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => {
+        ticking = false;
+        const id = siteRef.current;
+        const snap = id ? snapshots.get(id) : undefined;
+        if (snap) { snap.scrollY = window.scrollY; persistCache(); }
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // Fixed header height -> CSS var so content padding matches exactly.
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const apply = () => document.documentElement.style.setProperty('--hp-m-header-h', header.getBoundingClientRect().height + 'px');
+    apply();
+    const observer = new ResizeObserver(apply);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, [mode, site?.source.source]);
+
+  // Check login state for required-login (or previously LOGIN_REQUIRED) sites.
+  useEffect(() => {
+    const targets = sites.filter(
+      (item) => (item.requiresLogin || learnedLoginIds.includes(item.source.source)) && item.hasAccount && !(item.source.source in loginState),
+    );
+    if (!targets.length) return;
+    let live = true;
+    for (const item of targets) {
+      void request<Record<string, unknown>>('/api/v1/sources/' + encodeURIComponent(item.source.source) + '/account')
+        .then((result) => {
+          if (!live) return;
+          const account = (result.account && typeof result.account === 'object' ? result.account : result) as Record<string, unknown>;
+          const loggedIn = account.loggedIn === true || (account.configured === true && account.verified === false);
+          setLoginState((prev) => ({ ...prev, [item.source.source]: loggedIn ? 'in' : 'out' }));
+          if (loggedIn) {
+            setLearnedLoginIds((prev) => {
+              if (!prev.includes(item.source.source)) return prev;
+              const next = prev.filter((id) => id !== item.source.source);
+              saveIdList(LOGIN_KEY, next);
+              return next;
+            });
+          }
+        })
+        .catch(() => {
+          if (live) setLoginState((prev) => ({ ...prev, [item.source.source]: 'out' }));
+        });
+    }
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sites, learnedLoginIds]);
 
   // Keep the active site chip visible in the bottom bar.
   useEffect(() => {
@@ -307,12 +492,10 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
       setError(null);
       setRandomNote('');
       try {
-        const state = randomPoolRef.current;
-        if (fresh || state.site !== info.source.source) {
-          state.site = info.source.source;
-          state.pool = [];
-          state.nextCursor = null;
-          state.fetchedPages = 0;
+        let state = randomPools.get(info.source.source);
+        if (fresh || !state) {
+          state = { pool: [], nextCursor: null, fetchedPages: 0 };
+          randomPools.set(info.source.source, state);
           shownRandomRef.current = new Set();
         }
         const unseen = () => state.pool.filter((work) => !seenSet.has(workKey(work)));
@@ -391,7 +574,7 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
   if (!site) {
     return (
       <div className="hp-m">
-        <p className="hp-m-empty">没有已启用的站点。</p>
+        <p className="hp-m-empty">{sites.length ? '站点都被隐藏了，在展开里恢复显示。' : '没有已启用的站点。'}</p>
         <a className="hp-m-primary" href="/sources" onClick={(e) => navigateClick(e, navigate, '/sources')}>
           管理站点
         </a>
@@ -403,7 +586,7 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
 
   return (
     <div className="hp-m">
-      <header className="hp-m-top">
+      <header className="hp-m-top" ref={headerRef}>
         <div className="hp-m-top-row">
           <h1 className="hp-m-title">{site.name}</h1>
           <div className="hp-m-top-actions">
@@ -523,7 +706,7 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
 
       <nav className="hp-m-sitebar" aria-label="站点切换">
         <div className="hp-m-sitebar-scroll" ref={siteBarRef}>
-          {orderedSites.map((item) => (
+          {visibleSites.map((item) => (
             <button
               key={item.source.source}
               type="button"
@@ -553,8 +736,39 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
         <SiteSheet
           sites={orderedSites}
           currentId={site.source.source}
+          hiddenIds={hiddenIds}
+          loginOutIds={loginOutIds}
+          onToggleHidden={(id) => {
+            setHiddenIds((prev) => {
+              const next = prev.includes(id) ? prev.filter((v) => v !== id) : [...prev, id];
+              saveIdList(HIDDEN_KEY, next);
+              return next;
+            });
+            // Unhiding a login-required site also clears the learned flag;
+            // the account check will re-hide it if still logged out.
+            setLearnedLoginIds((prev) => {
+              if (!prev.includes(id)) return prev;
+              const next = prev.filter((v) => v !== id);
+              saveIdList(LOGIN_KEY, next);
+              return next;
+            });
+          }}
           onClose={() => setSheetOpen(false)}
           onPick={(id) => {
+            // Picking a hidden / login-required site un-hides it explicitly.
+            if (hiddenIds.includes(id)) {
+              const next = hiddenIds.filter((v) => v !== id);
+              setHiddenIds(next);
+              saveIdList(HIDDEN_KEY, next);
+            }
+            if (loginOutIds.has(id)) {
+              setLoginState((prev) => ({ ...prev, [id]: 'in' }));
+              setLearnedLoginIds((prev) => {
+                const next = prev.filter((v) => v !== id);
+                saveIdList(LOGIN_KEY, next);
+                return next;
+              });
+            }
             setSiteId(id);
             setSheetOpen(false);
           }}
@@ -579,6 +793,9 @@ const ROW_H = 64; // row height 56 + 8 gap, kept in sync with iphone.css
 function SiteSheet({
   sites,
   currentId,
+  hiddenIds,
+  loginOutIds,
+  onToggleHidden,
   onClose,
   onPick,
   onOrderChange,
@@ -586,6 +803,9 @@ function SiteSheet({
 }: {
   sites: SiteInfo[];
   currentId: string;
+  hiddenIds: string[];
+  loginOutIds: Set<string>;
+  onToggleHidden: (id: string) => void;
   onClose: () => void;
   onPick: (id: string) => void;
   onOrderChange: (ids: string[]) => void;
@@ -690,7 +910,7 @@ function SiteSheet({
         <div className="hp-m-sheet-head">
           <div>
             <h2 className="hp-m-sheet-title">站点排序</h2>
-            <p className="hp-m-sheet-hint">拖动手柄排序，点站点切换</p>
+            <p className="hp-m-sheet-hint">拖动手柄排序，点站点切换，眼睛隐藏站点</p>
           </div>
           <button type="button" className="hp-m-sheet-close" aria-label="关闭" onClick={onClose}>
             ✕
@@ -708,7 +928,8 @@ function SiteSheet({
                   className={
                     'hp-m-sheet-row' +
                     (id === currentId ? ' current' : '') +
-                    (dragging ? ' dragging' : '')
+                    (dragging ? ' dragging' : '') +
+                    (hiddenIds.includes(id) || loginOutIds.has(id) ? ' is-hidden-site' : '')
                   }
                   style={{ top: dragging ? drag.top : index * ROW_H }}
                 >
@@ -724,6 +945,17 @@ function SiteSheet({
                   <button type="button" className="hp-m-sheet-name" onClick={() => onPick(id)}>
                     <span className="hp-m-sheet-site">{item.name}</span>
                     {id === currentId ? <span className="hp-m-sheet-current">当前</span> : null}
+                    {loginOutIds.has(id) ? <span className="hp-m-sheet-badge">需登录</span> : null}
+                    {hiddenIds.includes(id) ? <span className="hp-m-sheet-badge">已隐藏</span> : null}
+                  </button>
+                  <button
+                    type="button"
+                    className="hp-m-sheet-eye"
+                    aria-label={(hiddenIds.includes(id) ? '显示 ' : '隐藏 ') + item.name}
+                    aria-pressed={hiddenIds.includes(id)}
+                    onClick={() => onToggleHidden(id)}
+                  >
+                    {hiddenIds.includes(id) ? '🙈' : '👁'}
                   </button>
                 </div>
               );
