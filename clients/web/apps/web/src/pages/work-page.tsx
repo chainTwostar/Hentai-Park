@@ -77,12 +77,15 @@ export function WorkPage({
   parts,
   directory,
   requestedChapter,
+  direct = false,
   navigate,
   renderArticleReader,
 }: {
   parts: string[];
   directory?: string;
   requestedChapter?: string;
+  /** Mobile appreciation mode: skip detail, open body/player directly. */
+  direct?: boolean;
   navigate: (to: string, replace?: boolean) => void;
   renderArticleReader: (parts: string[]) => ReactNode;
 }) {
@@ -201,6 +204,28 @@ export function WorkPage({
     if (requestedHref) navigate(requestedHref, true);
   }, [requestedHref, navigate]);
 
+  // 鉴赏直达 (mobile only): once work + chapters + resume are known, replace
+  // straight into the primary chapter (resume first, else first readable).
+  // Metadata/game/tavern/article and works without a readable chapter
+  // (voice directory roots, preview-only) stay on the detail page.
+  const directMobile = direct && typeof window !== 'undefined' && window.matchMedia('(max-width: 839px)').matches;
+  const directTarget =
+    directMobile &&
+    confirmed &&
+    !resume.loading &&
+    work &&
+    !work.blocked &&
+    !work.capabilities.metadataOnly &&
+    !['game', 'tavern', 'article'].includes(work.mediaKind) &&
+    primaryChapter &&
+    (!primaryChapter.nodeType || ['audio', 'video', 'subtitle', 'image', 'script'].includes(primaryChapter.nodeType))
+      ? chapterHref(primaryChapter)
+      : undefined;
+  const directPending = directMobile && !state.error && (!work || state.loading || resume.loading || Boolean(directTarget));
+  useEffect(() => {
+    if (directTarget) navigate(directTarget, true);
+  }, [directTarget, navigate]);
+
   const operate = async (action: () => Promise<unknown>) => {
     setBusy(true);
     setMessage(t('正在提交…'));
@@ -255,6 +280,19 @@ export function WorkPage({
           {t('临时显示此作品')}
         </button>
       </StatusMessage>
+    );
+  }
+
+  if (directPending && !requestedHref) {
+    return (
+      <section className="detail-layout work-overview detail-skeleton" aria-busy="true" aria-label={t('正在打开内容')}>
+        <div className="detail-cover skeleton-block" />
+        <div className="work-overview-content">
+          <div className="skeleton-line skeleton-line-title" />
+          <div className="skeleton-line skeleton-line-meta" />
+          <p className="chapter-state">{t('正在打开内容…')}</p>
+        </div>
+      </section>
     );
   }
 

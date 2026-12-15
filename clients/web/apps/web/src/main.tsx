@@ -1224,6 +1224,7 @@ function RouterSwitch({
               parts={path.split('/').slice(2)}
               directory={params.get('directory') ?? undefined}
               requestedChapter={params.get('chapter') ?? undefined}
+              direct={params.get('direct') === '1'}
               navigate={navigate}
               renderArticleReader={(parts) => <ReaderPage key={parts.join(':')} mode="read" parts={parts} navigate={navigate} embedded />}
             />

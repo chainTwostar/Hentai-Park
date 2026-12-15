@@ -52,6 +52,10 @@ export function AuthorizedImage({
   const imageRef = useRef<HTMLImageElement>(null);
   const root = useRef<HTMLDivElement | null>(null);
   const [near, setNear] = useState(false);
+  // Once an image has been shown, keep it mounted: unmounting on scroll-away
+  // collapsed the box to the placeholder height and made the page jump.
+  const [everNear, setEverNear] = useState(false);
+  const [learnedAspect, setLearnedAspect] = useState<number>();
   const [attempt, setAttempt] = useState(0);
   const [fallbackToken, setFallbackToken] = useState<string>();
   const [canvasReady, setCanvasReady] = useState(false);
@@ -67,7 +71,11 @@ export function AuthorizedImage({
       return;
     }
     let visible = false;
-    const update = () => setNear(visible && !document.hidden);
+    const update = () => {
+      const value = visible && !document.hidden;
+      setNear(value);
+      if (value) setEverNear(true);
+    };
     const check = () => {
       const box = node.getBoundingClientRect();
       visible = node.getClientRects().length > 0 && box.bottom > -400 && box.top < window.innerHeight + 400;
@@ -99,7 +107,7 @@ export function AuthorizedImage({
 
   useEffect(() => {
     setError(undefined);
-    if ((!near && !controlled) || !active || !authorization || direct) return;
+    if ((!near && !everNear && !controlled) || !authorization || direct) return;
     setFallbackToken(undefined);
     const abort = new AbortController();
     let live = true;
@@ -115,9 +123,9 @@ export function AuthorizedImage({
       live = false;
       abort.abort();
     };
-  }, [authorization, direct, retryGeneration, attempt, near, controlled, active]);
+  }, [authorization, direct, retryGeneration, attempt, near, everNear, controlled]);
 
-  const shouldRender = (near || controlled) && active;
+  const shouldRender = near || everNear || (controlled && active);
   const resolvedSrc = !shouldRender
     ? undefined
     : direct
@@ -154,7 +162,13 @@ export function AuthorizedImage({
     <div
       ref={root}
       className={'authorized-image ' + className}
-      style={width && height && width > 0 && height > 0 && !canvasReady ? { aspectRatio: width + ' / ' + height } : undefined}
+      style={
+        !canvasReady && width && height && width > 0 && height > 0
+          ? { aspectRatio: width + ' / ' + height }
+          : !canvasReady && learnedAspect
+            ? { aspectRatio: String(learnedAspect) }
+            : undefined
+      }
     >
       {error ? (
         <div className="image-error" role="status">
@@ -179,11 +193,18 @@ export function AuthorizedImage({
             alt={needsCanvas && canvasReady ? '' : alt}
             hidden={Boolean(transform || (cropMargins && canvasReady))}
             aria-hidden={needsCanvas && canvasReady ? true : undefined}
+            width={width && width > 0 ? width : undefined}
+            height={height && height > 0 ? height : undefined}
             loading={needsCanvas || controlled ? 'eager' : 'lazy'}
             decoding="async"
             onError={() => setError(t('图片加载失败，请重试。'))}
             onLoad={(event) => {
-              renderImage(event.currentTarget);
+              const image = event.currentTarget;
+              if (image.naturalWidth && image.naturalHeight) {
+                const ratio = image.naturalWidth / image.naturalHeight;
+                setLearnedAspect((old) => (old === ratio ? old : ratio));
+              }
+              renderImage(image);
               if (scrollAtRetry.current !== undefined) {
                 window.scrollTo({ top: scrollAtRetry.current, behavior: 'auto' });
                 scrollAtRetry.current = undefined;

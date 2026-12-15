@@ -756,7 +756,9 @@ function MobileCard({
   navigate: (to: string) => void;
   onOpen: () => void;
 }) {
-  const href = '/work/' + [work.source, work.workId].map(encodeURIComponent).join('/');
+  // direct=1: mobile appreciation mode skips the detail page and opens
+  // the body/player directly (see WorkPage); exceptions stay on detail.
+  const href = '/work/' + [work.source, work.workId].map(encodeURIComponent).join('/') + '?direct=1';
   const meta = [
     work.badge,
     work.subtitle,
