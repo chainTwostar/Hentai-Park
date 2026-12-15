@@ -15,8 +15,22 @@ import { SearchBox } from '../shared/search-combobox.js';
 import { WorkCard } from '../shared/work-card.js';
 import { isWorkBlocked } from '@hentai-park/domain-model';
 import { DiscoveryTranslation, useDiscoveryTranslation } from '../discovery-translation.js';
+import { DiscoverMobile, useIsMobile } from './discover-mobile.js';
 
-export function DiscoverPage({
+export function DiscoverPage(props: {
+  navigate: (to: string) => void;
+  category?: string;
+  sitesOnly?: boolean;
+}) {
+  const mobile = useIsMobile();
+  // 鉴赏模式: mobile root discover is a single-site appreciation feed.
+  if (mobile && !props.category && !props.sitesOnly) {
+    return <DiscoverMobile navigate={props.navigate} />;
+  }
+  return <DiscoverPageDesktop {...props} />;
+}
+
+function DiscoverPageDesktop({
   navigate,
   category,
   sitesOnly = false,

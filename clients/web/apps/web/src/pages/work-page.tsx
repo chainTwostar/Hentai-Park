@@ -272,7 +272,7 @@ export function WorkPage({
           <FavoriteButton key={workIdentityKey({ source, id })} work={work} className="chip" navigate={navigate} disabled={busy} />
           {canDownload ? (
             <button
-              className="chip"
+              className="chip hp-hide-mobile"
               disabled={busy}
               onClick={() =>
                 void operate(() =>

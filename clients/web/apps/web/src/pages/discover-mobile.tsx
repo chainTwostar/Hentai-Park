@@ -1,0 +1,548 @@
+/*
+ * 鉴赏模式（fork-local, mobile only <=839px).
+ *
+ * Single-purpose browsing: no search box, no root navigation, no
+ * save/download/favorite. One site at a time (bottom site switcher),
+ * one column, 10 works per page with prev/next/jump pager, a
+ * "random unseen" button on top, and a localStorage seen-record.
+ * Desktop keeps the upstream DiscoverPage untouched.
+ */
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { confirmAction } from '@hentai-park/design-system';
+import { api, directImageUrl, type ApiWork, type Source } from '../api.js';
+import { SourceCatalog, navigateClick } from '../app/app-context.js';
+import { CoverImage } from '../cover-image.js';
+import { pluginText } from '../i18n.js';
+import { errorMessage } from '../page-ui.js';
+
+export function useIsMobile() {
+  const [mobile, setMobile] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 839px)').matches,
+  );
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 839px)');
+    const update = () => setMobile(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  return mobile;
+}
+
+/* ---------------- seen record (localStorage) ---------------- */
+
+const SEEN_KEY = 'hp-seen-v1';
+const SEEN_LIMIT = 5000;
+const SITE_KEY = 'hp-m-site';
+
+const workKey = (work: Pick<ApiWork, 'source' | 'workId'>) => JSON.stringify([work.source, work.workId]);
+
+function loadSeen(): string[] {
+  try {
+    const raw = localStorage.getItem(SEEN_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSeen(list: string[]) {
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(list.slice(-SEEN_LIMIT)));
+  } catch {
+    /* storage unavailable: seen state stays in memory for this session */
+  }
+}
+
+/* ---------------- site helpers ---------------- */
+
+type SiteInfo = { source: Source; name: string; feed: string; filters: string };
+
+function siteInfo(source: Source): SiteInfo | null {
+  const manifest = source.manifest ?? {};
+  const capabilities = manifest.capabilities as Record<string, unknown> | undefined;
+  const feeds = manifest.feeds as
+    | Array<{ key: string; label?: string; options?: Array<{ key: string; default?: unknown }> }>
+    | undefined;
+  const feed = String(manifest.defaultFeed ?? feeds?.[0]?.key ?? '');
+  if (capabilities?.feed !== true || !feed) return null;
+  if (manifest.metadataOnly || manifest.rankingOnly || manifest.reverseSearchOnly) return null;
+  const filters = JSON.stringify(
+    Object.fromEntries(
+      (feeds?.find((item) => item.key === feed)?.options ?? [])
+        .filter((option) => option.default !== undefined)
+        .map((option) => [option.key, option.default]),
+    ),
+  );
+  return { source, name: pluginText(manifest, String(manifest.name ?? source.source)), feed, filters };
+}
+
+type PageData = { items: ApiWork[]; nextCursor: string | null };
+
+function mergePageItems(page: Awaited<ReturnType<typeof api.works>>): ApiWork[] {
+  const grouped = new Set(page.sections?.flatMap((section) => section.items.map((item) => item.workId)) ?? []);
+  const ordered = [
+    ...(page.sections?.flatMap((section) => section.items) ?? []),
+    ...page.items.filter((item) => !grouped.has(item.workId)),
+  ];
+  const seen = new Set<string>();
+  return ordered.filter((item) => {
+    const key = workKey(item);
+    if (seen.has(key) || item.blocked) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function preloadCovers(items: ApiWork[]) {
+  for (const item of items) {
+    const url = item.coverAuthorization ? directImageUrl(item.coverAuthorization) : undefined;
+    if (url) {
+      const image = new Image();
+      image.src = url;
+    }
+  }
+}
+
+const PAGE_SIZE = 10;
+const JUMP_LIMIT = 50;
+
+export function DiscoverMobile({ navigate }: { navigate: (to: string) => void }) {
+  const catalog = useContext(SourceCatalog);
+  const sites = useMemo<SiteInfo[]>(() => {
+    const list = (catalog.data ?? [])
+      .filter((item) => item.installed !== false && item.enabled)
+      .sort((a, b) => (a.defaultOrder ?? 0) - (b.defaultOrder ?? 0));
+    return list.map(siteInfo).filter((item): item is SiteInfo => item !== null);
+  }, [catalog.data]);
+
+  const [siteId, setSiteId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(SITE_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const site = sites.find((item) => item.source.source === siteId) ?? sites[0];
+
+  const [mode, setMode] = useState<'list' | 'random'>('list');
+  const [page, setPage] = useState(1);
+  const [items, setItems] = useState<ApiWork[]>([]);
+  const [hasNext, setHasNext] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [jumpInput, setJumpInput] = useState('');
+  const [jumpProgress, setJumpProgress] = useState<string>('');
+  const [randomItems, setRandomItems] = useState<ApiWork[]>([]);
+  const [randomNote, setRandomNote] = useState('');
+  const [seenList, setSeenList] = useState<string[]>(loadSeen);
+  const seenSet = useMemo(() => new Set(seenList), [seenList]);
+
+  const cacheRef = useRef(new Map<string, PageData>());
+  const abortRef = useRef<AbortController | null>(null);
+  const siteRef = useRef<string>('');
+  const randomPoolRef = useRef<{ site: string; pool: ApiWork[]; nextCursor: string | null; fetchedPages: number }>({
+    site: '',
+    pool: [],
+    nextCursor: null,
+    fetchedPages: 0,
+  });
+  const shownRandomRef = useRef(new Set<string>());
+  const siteBarRef = useRef<HTMLElement>(null);
+
+  const markSeen = useCallback((work: ApiWork) => {
+    setSeenList((previous) => {
+      const key = workKey(work);
+      if (previous.includes(key)) return previous;
+      const next = [...previous, key].slice(-SEEN_LIMIT);
+      saveSeen(next);
+      return next;
+    });
+  }, []);
+
+  const fetchPage = useCallback(
+    async (info: SiteInfo, target: number, signal: AbortSignal, onProgress?: (p: number) => void): Promise<PageData> => {
+      const cache = cacheRef.current;
+      const keyOf = (p: number) => info.source.source + '#' + p;
+      if (cache.has(keyOf(target))) return cache.get(keyOf(target))!;
+      // Cursor pagination: walk forward from the deepest cached page.
+      let start = target;
+      while (start > 1 && !cache.has(keyOf(start - 1))) start -= 1;
+      let current: PageData | undefined;
+      for (let p = start; p <= target; p += 1) {
+        const cached = cache.get(keyOf(p));
+        if (cached) {
+          current = cached;
+          continue;
+        }
+        const cursor = p === 1 ? undefined : cache.get(keyOf(p - 1))?.nextCursor;
+        if (p > 1 && !cursor) break; // reached the end before target
+        onProgress?.(p);
+        const result = await api.works(
+          { source: info.source.source, feed: info.feed, filters: info.filters, limit: PAGE_SIZE, cursor: cursor ?? undefined },
+          signal,
+        );
+        current = { items: mergePageItems(result), nextCursor: result.page.nextCursor };
+        cache.set(keyOf(p), current);
+        if (!current.nextCursor && p < target) break;
+      }
+      return current ?? { items: [], nextCursor: null };
+    },
+    [],
+  );
+
+  const loadList = useCallback(
+    async (info: SiteInfo, target: number) => {
+      abortRef.current?.abort();
+      const abort = new AbortController();
+      abortRef.current = abort;
+      siteRef.current = info.source.source;
+      setLoading(true);
+      setError(null);
+      try {
+        const data = await fetchPage(info, target, abort.signal, (p) =>
+          target - p > 1 ? setJumpProgress('正在快进…第 ' + p + ' 页') : undefined,
+        );
+        if (abort.signal.aborted || siteRef.current !== info.source.source) return;
+        // If the site ended before the requested page, land on its last page.
+        let landed = target;
+        while (landed > 1 && !cacheRef.current.has(info.source.source + '#' + landed)) landed -= 1;
+        setPage(landed);
+        setItems(data.items);
+        setHasNext(Boolean(data.nextCursor));
+        setJumpProgress('');
+        window.scrollTo({ top: 0 });
+        // Prefetch next page data + covers so flipping is instant.
+        if (data.nextCursor) {
+          const next = landed + 1;
+          window.setTimeout(() => {
+            if (siteRef.current !== info.source.source) return;
+            void fetchPage(info, next, new AbortController().signal)
+              .then((prefetched) => preloadCovers(prefetched.items))
+              .catch(() => undefined);
+          }, 500);
+        }
+      } catch (reason) {
+        if (abort.signal.aborted) return;
+        setError(reason);
+        setJumpProgress('');
+      } finally {
+        if (!abort.signal.aborted) setLoading(false);
+      }
+    },
+    [fetchPage],
+  );
+
+  // Initial load / site switch.
+  useEffect(() => {
+    if (!site) return;
+    setMode('list');
+    setPage(1);
+    setItems([]);
+    setRandomItems([]);
+    shownRandomRef.current = new Set();
+    randomPoolRef.current = { site: site.source.source, pool: [], nextCursor: null, fetchedPages: 0 };
+    try {
+      localStorage.setItem(SITE_KEY, site.source.source);
+    } catch {
+      /* ignore */
+    }
+    void loadList(site, 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [site?.source.source]);
+
+  // Keep the active site chip visible in the bottom bar.
+  useEffect(() => {
+    siteBarRef.current
+      ?.querySelector<HTMLElement>('[aria-current="true"]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+  }, [site?.source.source, sites.length]);
+
+  const drawRandom = useCallback(
+    async (info: SiteInfo, fresh: boolean) => {
+      abortRef.current?.abort();
+      const abort = new AbortController();
+      abortRef.current = abort;
+      siteRef.current = info.source.source;
+      setMode('random');
+      setLoading(true);
+      setError(null);
+      setRandomNote('');
+      try {
+        const state = randomPoolRef.current;
+        if (fresh || state.site !== info.source.source) {
+          state.site = info.source.source;
+          state.pool = [];
+          state.nextCursor = null;
+          state.fetchedPages = 0;
+          shownRandomRef.current = new Set();
+        }
+        const unseen = () => state.pool.filter((work) => !seenSet.has(workKey(work)));
+        // Grow the candidate pool until we have enough unseen works.
+        while (!abort.signal.aborted) {
+          const available = unseen().filter((work) => !shownRandomRef.current.has(workKey(work)));
+          if (available.length >= PAGE_SIZE && state.pool.length >= 50) break;
+          if (state.fetchedPages >= 15) break;
+          if (state.fetchedPages > 0 && !state.nextCursor) break;
+          if (available.length >= PAGE_SIZE && state.fetchedPages >= 5) break;
+          const nextPageNumber = state.fetchedPages + 1;
+          const data = await fetchPage(info, nextPageNumber, abort.signal);
+          state.fetchedPages = nextPageNumber;
+          state.nextCursor = data.nextCursor;
+          const known = new Set(state.pool.map(workKey));
+          state.pool.push(...data.items.filter((work) => !known.has(workKey(work))));
+          if (!data.nextCursor) break;
+        }
+        if (abort.signal.aborted || siteRef.current !== info.source.source) return;
+        let candidates = unseen().filter((work) => !shownRandomRef.current.has(workKey(work)));
+        if (candidates.length < PAGE_SIZE) {
+          // Everything in the pool was shown already; allow repeats from unseen.
+          candidates = unseen();
+        }
+        const shuffled = [...candidates].sort(() => Math.random() - 0.5);
+        const picked = shuffled.slice(0, PAGE_SIZE);
+        picked.forEach((work) => shownRandomRef.current.add(workKey(work)));
+        setRandomItems(picked);
+        if (!picked.length) {
+          setRandomNote('这个站点的未看内容已经看完了，可以清除已看记录后重新随机。');
+        } else if (picked.length < PAGE_SIZE) {
+          setRandomNote('未看内容只剩 ' + picked.length + ' 条了。');
+        }
+        window.scrollTo({ top: 0 });
+        preloadCovers(picked);
+      } catch (reason) {
+        if (!abort.signal.aborted) setError(reason);
+      } finally {
+        if (!abort.signal.aborted) setLoading(false);
+      }
+    },
+    [fetchPage, seenSet],
+  );
+
+  const clearSeen = async () => {
+    if (!seenList.length) return;
+    const ok = await confirmAction({
+      title: '清除已看记录？',
+      description: '共 ' + seenList.length + ' 条。清除后随机未看会重新包含这些内容。',
+      confirmLabel: '清除',
+      danger: true,
+    });
+    if (!ok) return;
+    setSeenList([]);
+    saveSeen([]);
+    shownRandomRef.current = new Set();
+  };
+
+  const jump = () => {
+    if (!site) return;
+    const target = Number.parseInt(jumpInput, 10);
+    if (!Number.isFinite(target) || target < 1) return;
+    setJumpInput('');
+    void loadList(site, Math.min(target, page + JUMP_LIMIT));
+  };
+
+  if (catalog.loading && !sites.length) {
+    return (
+      <div className="hp-m" role="status" aria-label="正在加载">
+        <div className="hp-m-skeleton" />
+        <div className="hp-m-skeleton" />
+        <div className="hp-m-skeleton" />
+      </div>
+    );
+  }
+  if (!site) {
+    return (
+      <div className="hp-m">
+        <p className="hp-m-empty">没有已启用的站点。</p>
+        <a className="hp-m-primary" href="/sources" onClick={(e) => navigateClick(e, navigate, '/sources')}>
+          管理站点
+        </a>
+      </div>
+    );
+  }
+
+  const shown = mode === 'random' ? randomItems : items;
+
+  return (
+    <div className="hp-m">
+      <header className="hp-m-top">
+        <div className="hp-m-top-row">
+          <h1 className="hp-m-title">{site.name}</h1>
+          <div className="hp-m-top-actions">
+            <button type="button" className="hp-m-icon-btn" onClick={() => void clearSeen()} aria-label="清除已看记录">
+              清除已看{seenList.length ? ' · ' + seenList.length : ''}
+            </button>
+            <a
+              className="hp-m-icon-btn"
+              href="/settings"
+              aria-label="设置"
+              onClick={(e) => navigateClick(e, navigate, '/settings')}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <circle cx="12" cy="12" r="3.2" />
+                <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.24.6.86 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" />
+              </svg>
+            </a>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="hp-m-random"
+          disabled={loading}
+          onClick={() => void drawRandom(site, mode !== 'random')}
+        >
+          🎲 随机未看 10 条
+        </button>
+        {mode === 'random' ? (
+          <div className="hp-m-mode-row">
+            <span>随机未看</span>
+            <button type="button" className="hp-m-text-btn" onClick={() => void loadList(site, page)}>
+              返回列表
+            </button>
+          </div>
+        ) : null}
+      </header>
+
+      {error ? (
+        <div className="hp-m-error" role="alert">
+          <p>{errorMessage(error)}</p>
+          <button
+            type="button"
+            className="hp-m-primary"
+            onClick={() => (mode === 'random' ? void drawRandom(site, true) : void loadList(site, page))}
+          >
+            重试
+          </button>
+        </div>
+      ) : loading && !shown.length ? (
+        <div role="status" aria-label="正在加载">
+          <div className="hp-m-skeleton" />
+          <div className="hp-m-skeleton" />
+          <div className="hp-m-skeleton" />
+        </div>
+      ) : !shown.length ? (
+        <p className="hp-m-empty">{randomNote || '这里暂时没有内容。'}</p>
+      ) : (
+        <div className="hp-m-list" aria-busy={loading}>
+          {shown.map((work) => (
+            <MobileCard
+              key={workKey(work)}
+              work={work}
+              seen={seenSet.has(workKey(work))}
+              navigate={navigate}
+              onOpen={() => markSeen(work)}
+            />
+          ))}
+        </div>
+      )}
+
+      {jumpProgress ? <p className="hp-m-progress" role="status">{jumpProgress}</p> : null}
+      {mode === 'random' && randomNote && shown.length ? <p className="hp-m-progress">{randomNote}</p> : null}
+
+      {mode === 'random' ? (
+        <div className="hp-m-pager">
+          <button type="button" className="hp-m-page-btn hp-m-page-btn-wide" disabled={loading} onClick={() => void drawRandom(site, false)}>
+            {loading ? '正在抽取…' : '🎲 再来一批'}
+          </button>
+        </div>
+      ) : (
+        <nav className="hp-m-pager" aria-label="分页">
+          <button
+            type="button"
+            className="hp-m-page-btn"
+            disabled={loading || page <= 1}
+            onClick={() => void loadList(site, page - 1)}
+          >
+            上一页
+          </button>
+          <span className="hp-m-page-now">第 {page} 页</span>
+          <button
+            type="button"
+            className="hp-m-page-btn"
+            disabled={loading || !hasNext}
+            onClick={() => void loadList(site, page + 1)}
+          >
+            下一页
+          </button>
+          <span className="hp-m-jump">
+            <input
+              inputMode="numeric"
+              pattern="[0-9]*"
+              placeholder="页码"
+              aria-label="跳转到页码"
+              value={jumpInput}
+              onChange={(e) => setJumpInput(e.target.value.replace(/[^0-9]/g, ''))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') jump();
+              }}
+            />
+            <button type="button" className="hp-m-page-btn" disabled={loading || !jumpInput} onClick={jump}>
+              跳转
+            </button>
+          </span>
+        </nav>
+      )}
+
+      <nav className="hp-m-sitebar" aria-label="站点切换" ref={siteBarRef}>
+        {sites.map((item) => (
+          <button
+            key={item.source.source}
+            type="button"
+            className={'hp-m-site-chip' + (item.source.source === site.source.source ? ' active' : '')}
+            aria-current={item.source.source === site.source.source ? 'true' : undefined}
+            onClick={() => setSiteId(item.source.source)}
+          >
+            {item.name}
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+function MobileCard({
+  work,
+  seen,
+  navigate,
+  onOpen,
+}: {
+  work: ApiWork;
+  seen: boolean;
+  navigate: (to: string) => void;
+  onOpen: () => void;
+}) {
+  const href = '/work/' + [work.source, work.workId].map(encodeURIComponent).join('/');
+  const meta = [
+    work.badge,
+    work.subtitle,
+    work.pages ? work.pages + 'P' : undefined,
+    work.duration ? String(work.duration) : undefined,
+    work.views ? work.views + ' 浏览' : undefined,
+    work.likes ? work.likes + ' 喜欢' : undefined,
+    work.uploaded,
+  ].filter(Boolean);
+  return (
+    <a
+      className={'hp-m-card' + (seen ? ' is-seen' : '')}
+      href={href}
+      onClick={(event) => {
+        onOpen();
+        navigateClick(event, navigate, href);
+      }}
+    >
+      <div className="hp-m-cover">
+        {work.coverAuthorization ? (
+          <CoverImage authorization={work.coverAuthorization} alt={work.title} className="hp-m-cover-img" />
+        ) : (
+          <div className="hp-m-cover-empty" aria-hidden="true" />
+        )}
+        {seen ? <span className="hp-m-seen-badge">已看</span> : null}
+      </div>
+      <div className="hp-m-card-body">
+        <h2 className="hp-m-card-title">{work.title}</h2>
+        {meta.length ? <p className="hp-m-card-meta">{meta.join(' · ')}</p> : null}
+      </div>
+    </a>
+  );
+}
