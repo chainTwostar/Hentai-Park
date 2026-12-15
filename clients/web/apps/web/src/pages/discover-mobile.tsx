@@ -7,7 +7,7 @@
  * "random unseen" button on top, and a localStorage seen-record.
  * Desktop keeps the upstream DiscoverPage untouched.
  */
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { confirmAction } from '@hentai-park/design-system';
 import { api, directImageUrl, type ApiWork, type Source } from '../api.js';
 import { SourceCatalog, navigateClick } from '../app/app-context.js';
@@ -34,6 +34,40 @@ export function useIsMobile() {
 const SEEN_KEY = 'hp-seen-v1';
 const SEEN_LIMIT = 5000;
 const SITE_KEY = 'hp-m-site';
+const ORDER_KEY = 'hp-m-site-order';
+
+function loadOrder(): string[] {
+  try {
+    const raw = localStorage.getItem(ORDER_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveOrder(list: string[]) {
+  try {
+    if (list.length) localStorage.setItem(ORDER_KEY, JSON.stringify(list));
+    else localStorage.removeItem(ORDER_KEY);
+  } catch {
+    /* storage unavailable: order stays in memory for this session */
+  }
+}
+
+/** Saved order first; sites missing from the archive keep default order at the end. */
+function applyOrder(sites: SiteInfo[], order: string[]): SiteInfo[] {
+  if (!order.length) return sites;
+  const rank = new Map(order.map((id, index) => [id, index]));
+  return [...sites].sort((a, b) => {
+    const ra = rank.get(a.source.source);
+    const rb = rank.get(b.source.source);
+    if (ra !== undefined && rb !== undefined) return ra - rb;
+    if (ra !== undefined) return -1;
+    if (rb !== undefined) return 1;
+    return 0; // stable sort keeps defaultOrder for unranked sites
+  });
+}
 
 const workKey = (work: Pick<ApiWork, 'source' | 'workId'>) => JSON.stringify([work.source, work.workId]);
 
@@ -124,7 +158,10 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
       return '';
     }
   });
-  const site = sites.find((item) => item.source.source === siteId) ?? sites[0];
+  const [orderIds, setOrderIds] = useState<string[]>(loadOrder);
+  const orderedSites = useMemo(() => applyOrder(sites, orderIds), [sites, orderIds]);
+  const site = orderedSites.find((item) => item.source.source === siteId) ?? orderedSites[0];
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   const [mode, setMode] = useState<'list' | 'random'>('list');
   const [page, setPage] = useState(1);
@@ -149,7 +186,7 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
     fetchedPages: 0,
   });
   const shownRandomRef = useRef(new Set<string>());
-  const siteBarRef = useRef<HTMLElement>(null);
+  const siteBarRef = useRef<HTMLDivElement>(null);
 
   const markSeen = useCallback((work: ApiWork) => {
     setSeenList((previous) => {
@@ -484,19 +521,226 @@ export function DiscoverMobile({ navigate }: { navigate: (to: string) => void })
         </nav>
       )}
 
-      <nav className="hp-m-sitebar" aria-label="站点切换" ref={siteBarRef}>
-        {sites.map((item) => (
-          <button
-            key={item.source.source}
-            type="button"
-            className={'hp-m-site-chip' + (item.source.source === site.source.source ? ' active' : '')}
-            aria-current={item.source.source === site.source.source ? 'true' : undefined}
-            onClick={() => setSiteId(item.source.source)}
-          >
-            {item.name}
-          </button>
-        ))}
+      <nav className="hp-m-sitebar" aria-label="站点切换">
+        <div className="hp-m-sitebar-scroll" ref={siteBarRef}>
+          {orderedSites.map((item) => (
+            <button
+              key={item.source.source}
+              type="button"
+              className={'hp-m-site-chip' + (item.source.source === site.source.source ? ' active' : '')}
+              aria-current={item.source.source === site.source.source ? 'true' : undefined}
+              onClick={() => setSiteId(item.source.source)}
+            >
+              {item.name}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="hp-m-site-expand"
+          aria-label="展开全部站点并排序"
+          aria-haspopup="dialog"
+          onClick={() => setSheetOpen(true)}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m5 15 7-7 7 7" />
+          </svg>
+          全部
+        </button>
       </nav>
+
+      {sheetOpen ? (
+        <SiteSheet
+          sites={orderedSites}
+          currentId={site.source.source}
+          onClose={() => setSheetOpen(false)}
+          onPick={(id) => {
+            setSiteId(id);
+            setSheetOpen(false);
+          }}
+          onOrderChange={(ids) => {
+            setOrderIds(ids);
+            saveOrder(ids);
+          }}
+          onResetOrder={() => {
+            setOrderIds([]);
+            saveOrder([]);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/* ---------------- site sheet: expand + drag reorder ---------------- */
+
+const ROW_H = 64; // row height 56 + 8 gap, kept in sync with iphone.css
+
+function SiteSheet({
+  sites,
+  currentId,
+  onClose,
+  onPick,
+  onOrderChange,
+  onResetOrder,
+}: {
+  sites: SiteInfo[];
+  currentId: string;
+  onClose: () => void;
+  onPick: (id: string) => void;
+  onOrderChange: (ids: string[]) => void;
+  onResetOrder: () => void;
+}) {
+  const byId = useMemo(() => new Map(sites.map((item) => [item.source.source, item])), [sites]);
+  const [ids, setIds] = useState<string[]>(() => sites.map((item) => item.source.source));
+  const [drag, setDrag] = useState<{ id: string; top: number } | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{
+    id: string;
+    pointerId: number;
+    startY: number;
+    startScroll: number;
+    startIndex: number;
+    ids: string[];
+  } | null>(null);
+
+  // Lock background scroll while the sheet is open.
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, []);
+
+  const moveDrag = useCallback((clientY: number) => {
+    const state = dragRef.current;
+    const list = listRef.current;
+    if (!state || !list) return;
+    // Auto-scroll the sheet list when dragging near its edges.
+    const rect = list.getBoundingClientRect();
+    if (clientY < rect.top + 48) list.scrollTop -= 10;
+    else if (clientY > rect.bottom - 48) list.scrollTop += 10;
+    const dy = clientY - state.startY + (list.scrollTop - state.startScroll);
+    const top = state.startIndex * ROW_H + dy;
+    const target = Math.max(0, Math.min(state.ids.length - 1, Math.round(top / ROW_H)));
+    const from = state.ids.indexOf(state.id);
+    if (target !== from) {
+      const next = [...state.ids];
+      next.splice(from, 1);
+      next.splice(target, 0, state.id);
+      state.ids = next;
+      setIds(next);
+    }
+    setDrag({ id: state.id, top: Math.max(-8, Math.min((state.ids.length - 1) * ROW_H + 8, top)) });
+  }, []);
+
+  const endDrag = useCallback(() => {
+    const state = dragRef.current;
+    if (!state) return;
+    dragRef.current = null;
+    setDrag(null);
+    onOrderChange(state.ids);
+  }, [onOrderChange]);
+
+  useEffect(() => {
+    if (!drag) return;
+    const onMove = (event: PointerEvent) => {
+      if (dragRef.current && event.pointerId === dragRef.current.pointerId) {
+        event.preventDefault();
+        moveDrag(event.clientY);
+      }
+    };
+    const onUp = (event: PointerEvent) => {
+      if (dragRef.current && event.pointerId === dragRef.current.pointerId) endDrag();
+    };
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [drag !== null, moveDrag, endDrag]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const startDrag = (event: ReactPointerEvent, id: string, index: number) => {
+    event.preventDefault();
+    event.stopPropagation();
+    dragRef.current = {
+      id,
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startScroll: listRef.current?.scrollTop ?? 0,
+      startIndex: index,
+      ids: [...ids],
+    };
+    setDrag({ id, top: index * ROW_H });
+  };
+
+  return (
+    <div className="hp-m-sheet-overlay" onClick={onClose}>
+      <div
+        className="hp-m-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label="站点排序"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="hp-m-sheet-head">
+          <div>
+            <h2 className="hp-m-sheet-title">站点排序</h2>
+            <p className="hp-m-sheet-hint">拖动手柄排序，点站点切换</p>
+          </div>
+          <button type="button" className="hp-m-sheet-close" aria-label="关闭" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+        <div className="hp-m-sheet-list" ref={listRef}>
+          <div className="hp-m-sheet-rows" style={{ height: ids.length * ROW_H - 8 }}>
+            {ids.map((id, index) => {
+              const item = byId.get(id);
+              if (!item) return null;
+              const dragging = drag?.id === id;
+              return (
+                <div
+                  key={id}
+                  className={
+                    'hp-m-sheet-row' +
+                    (id === currentId ? ' current' : '') +
+                    (dragging ? ' dragging' : '')
+                  }
+                  style={{ top: dragging ? drag.top : index * ROW_H }}
+                >
+                  <button
+                    type="button"
+                    className="hp-m-sheet-handle"
+                    aria-label={'拖拽排序 ' + item.name}
+                    onPointerDown={(event) => startDrag(event, id, index)}
+                    onContextMenu={(event) => event.preventDefault()}
+                  >
+                    ≡
+                  </button>
+                  <button type="button" className="hp-m-sheet-name" onClick={() => onPick(id)}>
+                    <span className="hp-m-sheet-site">{item.name}</span>
+                    {id === currentId ? <span className="hp-m-sheet-current">当前</span> : null}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="hp-m-sheet-reset"
+          onClick={() => {
+            onResetOrder();
+            onClose();
+          }}
+        >
+          恢复默认顺序
+        </button>
+      </div>
     </div>
   );
 }

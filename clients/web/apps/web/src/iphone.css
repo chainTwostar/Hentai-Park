@@ -1181,10 +1181,9 @@
       bottom: calc(10px + var(--safe-bottom));
       z-index: 40;
       display: flex;
-      gap: 8px;
+      align-items: center;
+      gap: 4px;
       padding: 8px;
-      overflow-x: auto;
-      scrollbar-width: none;
       border: 1px solid var(--iphone-rim);
       border-radius: 999px;
       background: var(--iphone-glass);
@@ -1193,8 +1192,39 @@
       -webkit-backdrop-filter: blur(22px) saturate(1.5);
     }
 
-    .hp-m-sitebar::-webkit-scrollbar {
+    .hp-m-sitebar-scroll {
+      display: flex;
+      gap: 8px;
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .hp-m-sitebar-scroll::-webkit-scrollbar {
       display: none;
+    }
+
+    .hp-m-site-expand {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      min-height: 44px;
+      padding: 0 14px 0 10px;
+      border: 0;
+      border-left: 1px solid var(--iphone-rim);
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--control-accent) 14%, transparent);
+      color: inherit;
+      font-size: 14px;
+      font-weight: 700;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .hp-m-site-expand:active {
+      transform: scale(0.96);
     }
 
     .hp-m-site-chip {
@@ -1218,6 +1248,202 @@
     }
 
     .hp-m-site-chip:active {
+      transform: scale(0.96);
+    }
+
+    /* Site sheet: expand all sites + drag reorder (row 56px + 8px gap = 64). */
+    .hp-m-sheet-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      display: flex;
+      align-items: flex-end;
+      background: rgb(8 10 16 / 44%);
+      animation: hp-m-fade 0.2s ease-out;
+    }
+
+    @keyframes hp-m-fade {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    .hp-m-sheet {
+      width: 100%;
+      max-height: min(78dvh, 640px);
+      display: flex;
+      flex-direction: column;
+      padding: 18px 16px calc(14px + var(--safe-bottom));
+      border: 1px solid var(--iphone-rim);
+      border-bottom: 0;
+      border-radius: 28px 28px 0 0;
+      background: var(--iphone-glass-strong, var(--iphone-glass));
+      box-shadow: var(--iphone-shadow);
+      backdrop-filter: blur(26px) saturate(1.5);
+      -webkit-backdrop-filter: blur(26px) saturate(1.5);
+      animation: hp-m-sheet-up 0.28s cubic-bezier(0.32, 0.72, 0.24, 1);
+    }
+
+    @keyframes hp-m-sheet-up {
+      from { transform: translateY(48px); opacity: 0.4; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+
+    .hp-m-sheet-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .hp-m-sheet-title {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 800;
+    }
+
+    .hp-m-sheet-hint {
+      margin: 3px 0 0;
+      font-size: 13px;
+      opacity: 0.66;
+    }
+
+    .hp-m-sheet-close {
+      flex: none;
+      width: 40px;
+      height: 40px;
+      border: 0;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--control-accent) 12%, transparent);
+      color: inherit;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .hp-m-sheet-close:active {
+      transform: scale(0.94);
+    }
+
+    .hp-m-sheet-list {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding: 2px;
+      margin: -2px;
+    }
+
+    .hp-m-sheet-list::-webkit-scrollbar {
+      display: none;
+    }
+
+    .hp-m-sheet-rows {
+      position: relative;
+    }
+
+    .hp-m-sheet-row {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 56px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 8px 0 2px;
+      border: 1px solid var(--iphone-rim);
+      border-radius: 16px;
+      background: var(--browse-surface);
+      transition: top 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+    }
+
+    .hp-m-sheet-row.current {
+      border-color: color-mix(in srgb, var(--control-accent) 55%, transparent);
+      background: color-mix(in srgb, var(--control-accent) 12%, var(--browse-surface));
+    }
+
+    .hp-m-sheet-row.dragging {
+      z-index: 2;
+      transition: box-shadow 0.18s ease, transform 0.18s ease;
+      transform: scale(1.03);
+      box-shadow: 0 16px 36px rgb(15 25 45 / 28%);
+    }
+
+    .hp-m-sheet-handle {
+      flex: none;
+      width: 48px;
+      height: 52px;
+      border: 0;
+      border-radius: 12px;
+      background: none;
+      color: inherit;
+      font-size: 20px;
+      opacity: 0.55;
+      cursor: grab;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    .hp-m-sheet-row.dragging .hp-m-sheet-handle {
+      cursor: grabbing;
+      opacity: 0.9;
+    }
+
+    .hp-m-sheet-name {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 52px;
+      padding: 0 6px;
+      border: 0;
+      background: none;
+      color: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .hp-m-sheet-site {
+      font-size: 16px;
+      font-weight: 650;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .hp-m-sheet-row.current .hp-m-sheet-site {
+      font-weight: 800;
+    }
+
+    .hp-m-sheet-current {
+      flex: none;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--control-accent);
+      color: var(--on-action, #fff);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .hp-m-sheet-reset {
+      flex: none;
+      align-self: center;
+      min-height: 44px;
+      margin-top: 12px;
+      padding: 0 18px;
+      border: 0;
+      border-radius: 999px;
+      background: none;
+      color: var(--control-accent);
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .hp-m-sheet-reset:active {
       transform: scale(0.96);
     }
 
